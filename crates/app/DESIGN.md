@@ -26,11 +26,12 @@
 | `safety-go` / `bar` / `bg` / `fg` | `#15803d` / `#15803d` / `#e6f4ea` / `#15803d` | `#16a34a` / `#22c55e` / `#102b1b` / `#4ade80` | Action `Go`, safe bars, all-clear icons |
 | `safety-caution` / `bar` / `bg` / `fg` | `#b45309` / `#f59e0b` / `#fdf1e1` / `#b45309` | `#b45309` / `#f59e0b` / `#2e1e0b` / `#fbbf24` | Action `Wait`, caution bars, warning-margin gauges |
 | `safety-nogo` / `bar` / `bg` / `fg` | `#b91c1c` / `#dc2626` / `#fce8e8` / `#b91c1c` | `#b91c1c` / `#ef4444` / `#331417` / `#f87171` | Action `No-go`, exceeded bars, critical alerts |
+| `switch-track-off` / `switch-thumb` / `scrim` | `#e2e5ea` / `#ffffff` / `#0000003d` | `#323c4e` / `#f3f6fa` / `#00000099` | Switch off track, thumb, bottom-sheet backdrop scrim |
 
 ## App `ui` Layer (`src/ui/`)
 
 Feature screens compose ONLY `src/ui/` controls + NSH layout primitives (`view`, `text`, `scroll`, `virtual_list`, `when`, `each`, `dynamic`):
-- `theme.rs`: Semantic token accessors (`go_tone`, `caution_tone`, `nogo_tone`, `brand_tone`, `neutral_tone`, `text_subtle`, `hero_foreground`, `hero_chip_bg`, `switch_track_off`, `grabber_color`)
+- `theme.rs`: Semantic token accessors (`go_tone`, `caution_tone`, `nogo_tone`, `brand_tone`, `neutral_tone`, `text_subtle`, `hero_foreground`, `hero_chip_bg`, `switch_track_off`, `switch_thumb`, `scrim_color`, `grabber_color`)
 - `icons.rs`: Unified vector SVG library (`Icon`, `icon_view`, `dynamic_icon_view`, `icon_tile`)
 - `motion.rs`: Shared duration/easing/scale tokens (`INSTANT_MS = 120`, `FAST_MS = 180`, `BASE_MS = 240`, `PRESS_SCALE = 0.97`, `enter_fade_up`, `enter_fade_down`, `reduce_motion` guards)
 - `controls.rs`: `app_button`, `chip_button`, `surface_card`, `grouped_card`, `list_divider`, `sheet_grabber`, `segmented_container`, `segmented_option`, `status_badge`, `section_title`, `styled_input`, `styled_switch`, `alert_banner`, `empty_state`

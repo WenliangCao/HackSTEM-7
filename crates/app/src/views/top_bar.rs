@@ -8,7 +8,7 @@ use crate::ui::controls::{
     styled_input,
 };
 use crate::ui::icons::{Icon, icon_view};
-use crate::ui::theme::{go_tone, text_subtle};
+use crate::ui::theme::{go_tone, scrim_color, text_subtle};
 
 pub fn top_bar() -> impl IntoElement {
     let store = app_store();
@@ -164,7 +164,7 @@ pub fn site_picker_sheet() -> impl IntoElement {
                 .rounded_t(px(24.0))
                 .bg(|| theme().background)
         })
-        .backdrop_style(|style| style.bg(|| theme().foreground.opacity(0.24)))
+        .backdrop_style(|style| style.bg(scrim_color))
         .child(
             view()
                 .flex_1()

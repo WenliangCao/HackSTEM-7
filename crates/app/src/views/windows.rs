@@ -144,7 +144,7 @@ fn best_window_card(
                     },
                     13.0,
                     move || match status() {
-                        MetricStatus::Ok => go_tone().solid,
+                        MetricStatus::Ok => go_tone().on_surface,
                         MetricStatus::Warn => caution_tone().on_surface,
                         MetricStatus::Exceeded => nogo_tone().on_surface,
                     },
@@ -548,13 +548,13 @@ fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl Into
 
     view()
         .test_id("windows-7d")
-        .gap_4()
+        .gap_2()
         .child(section_title(move || t!("windows_7d_grid_title")).px_1())
         .child(
             grouped_card(20.0)
                 .test_id("daily-schedule-matrix")
-                .p_4()
-                .gap_3()
+                .p(px(14.0))
+                .gap_2()
                 .child(
                     view()
                         .flex_row()
@@ -607,7 +607,7 @@ fn day_row(store: AppStore, day: ReadSignal<DaySchedule>) -> impl IntoElement {
         blocks = blocks.child(
             view()
                 .flex_1()
-                .h(px(36.0))
+                .h(px(32.0))
                 .rounded(px(8.0))
                 .bg(move || day.with(|day| block_color(day.blocks[block]))),
         );
@@ -616,7 +616,7 @@ fn day_row(store: AppStore, day: ReadSignal<DaySchedule>) -> impl IntoElement {
     outlook_button()
         .test_id(&format!("day-{date}"))
         .selected(selected)
-        .min_h(px(48.0))
+        .min_h(px(44.0))
         .rounded(px(8.0))
         .flex_row()
         .items_center()

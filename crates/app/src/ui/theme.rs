@@ -30,6 +30,14 @@ pub fn switch_track_off() -> AdaptiveColor {
     custom("switch-track-off", theme().muted)
 }
 
+pub fn switch_thumb() -> AdaptiveColor {
+    custom("switch-thumb", hero_foreground())
+}
+
+pub fn scrim_color() -> AdaptiveColor {
+    custom("scrim", theme().foreground.opacity(0.24))
+}
+
 pub fn grabber_color() -> AdaptiveColor {
     custom("grabber", theme().border)
 }

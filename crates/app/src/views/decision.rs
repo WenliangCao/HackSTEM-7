@@ -14,7 +14,7 @@ use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
 use crate::ui::motion::{BASE_MS, FAST_MS, enter_fade_up};
 use crate::ui::theme::{
     action_tone, caution_tone, go_tone, hero_chip_bg, hero_foreground, metric_tone, nogo_tone,
-    text_subtle,
+    scrim_color, text_subtle,
 };
 
 const TIMELINE_HOURS: std::ops::Range<u32> = 6..22;
@@ -284,19 +284,39 @@ fn decision_reason(
             let finish = time(window.end);
             if let Some(hazard) = hazards.first() {
                 let metric = metric_label(hazard.metric, locale);
-                let actual = metric_value(hazard.actual, hazard.metric, locale);
                 let limit = metric_value(hazard.limit, hazard.metric, locale);
                 let onset = time(hazard.span_start.unwrap_or(hazard.peak_hour));
-                match locale {
-                    LocaleCode::En => format!(
-                        "Finish by {finish}. {metric} at {actual} (limit {limit}, unsafe from {onset})."
-                    ),
-                    LocaleCode::De => format!(
-                        "Bis {finish} fertig werden. {metric} bei {actual} (Grenze {limit}, kritisch ab {onset})."
-                    ),
-                    LocaleCode::Es => format!(
-                        "Termina como máximo a las {finish}. {metric} a {actual} (límite {limit}, riesgo desde las {onset})."
-                    ),
+                if hazard.metric.is_lower_bound() {
+                    match locale {
+                        LocaleCode::En => format!(
+                            "Finish by {finish}. {metric} drops below {limit} from {onset}."
+                        ),
+                        LocaleCode::De => format!(
+                            "Bis {finish} fertig werden. {metric} fällt ab {onset} unter {limit}."
+                        ),
+                        LocaleCode::Es => format!(
+                            "Termina antes de las {finish}. {metric} baja de {limit} desde las {onset}."
+                        ),
+                    }
+                } else {
+                    match locale {
+                        LocaleCode::En => {
+                            let verb = if hazard.metric == MetricKind::WindGustMs {
+                                "exceed"
+                            } else {
+                                "exceeds"
+                            };
+                            format!(
+                                "Finish by {finish}. {metric} {verb} the {limit} limit from {onset}."
+                            )
+                        }
+                        LocaleCode::De => format!(
+                            "Bis {finish} fertig werden. {metric} überschreitet ab {onset} die Grenze von {limit}."
+                        ),
+                        LocaleCode::Es => format!(
+                            "Termina antes de las {finish}. {metric} supera el límite de {limit} desde las {onset}."
+                        ),
+                    }
                 }
             } else if window.end < report.planned.end || window.start > report.planned.start {
                 localized(
@@ -450,20 +470,26 @@ fn today_timeline(store: AppStore) -> impl IntoElement {
                 .gap(px(2.0))
                 .children(TIMELINE_HOURS.map(|hour| {
                     let status = computed(move || {
-                        store.report.with(|report| {
+                        let task = store.task_spec(store.task_id.get());
+                        let (start, existing) = store.report.with(|report| {
                             let start = timeline_hour(report.planned, hour);
-                            report
+                            let existing = report
                                 .hourly
                                 .iter()
                                 .find(|reading| reading.local_time == start)
-                                .map(|reading| {
-                                    if !reading.suitable {
-                                        MetricStatus::Exceeded
-                                    } else if reading.has_warn {
-                                        MetricStatus::Warn
-                                    } else {
-                                        MetricStatus::Ok
-                                    }
+                                .map(hour_eval_status);
+                            (start, existing)
+                        });
+                        if existing.is_some() {
+                            return existing;
+                        }
+                        store.forecast.with(|forecast| {
+                            forecast
+                                .hours
+                                .iter()
+                                .find(|weather| weather.local_time == start)
+                                .map(|weather| {
+                                    hour_eval_status(&evaluator::evaluate_hour(weather, &task))
                                 })
                         })
                     });
@@ -568,6 +594,16 @@ fn timeline_hour(planned: PlannedPeriod, hour: u32) -> NaiveDateTime {
         .date()
         .and_hms_opt(hour, 0, 0)
         .expect("valid timeline hour")
+}
+
+fn hour_eval_status(reading: &hackstem_core::HourEvaluation) -> MetricStatus {
+    if !reading.suitable {
+        MetricStatus::Exceeded
+    } else if reading.has_warn {
+        MetricStatus::Warn
+    } else {
+        MetricStatus::Ok
+    }
 }
 
 fn legend_item(
@@ -1000,16 +1036,16 @@ pub fn task_picker_sheet() -> impl IntoElement {
         })
         .accessibility_label(move || Some(t!("task_sheet_title").into()))
         .popup_style(|style| style.h(percentage(0.94)).rounded_t(px(24.0)).bg(|| theme().background))
-        .backdrop_style(|style| style.bg(|| theme().foreground.opacity(0.24)))
-        .child(view().flex_1().min_h(px(0.0)).p_safe_area()
+        .backdrop_style(|style| style.bg(scrim_color))
+        .child(view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area()
             .child(sheet_grabber())
-            .child(view().flex_row().items_center().gap_3().px_4()
+            .child(view().flex_row().items_center().gap_3().px(px(20.0)).pb_2().flex_shrink_0()
                 .child(text(move || t!("task_sheet_title")).flex_1().text_size(px(22.0))
                     .font_weight(FontWeight::BOLD).text_color(|| theme().foreground))
-                .child(row_button().test_id("task-sheet-close-btn").rounded(px(10.0))
-                    .px_3().min_h(px(48.0)).on_press(move || store.task_sheet_open.set(false))
-                    .child(text(move || localized(store.locale.get(), "Done", "Fertig", "Listo"))
-                        .text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().primary))))
+                .child(super::settings::sheet_done(
+                    store.task_sheet_open,
+                    "task-sheet-close-btn",
+                )))
             .child(scroll().flex_1().min_h(px(0.0)).child(view().p_4().gap_4()
                 .child(grouped_card(16.0).child(each(move || {
                     let role = store.role.get();
@@ -1239,6 +1275,8 @@ mod tests {
         assert!(app.shows("GO"));
         assert!(app.shows("08:00 – 14:00"));
         assert!(app.shows("With caution"));
+        assert!(app.screen().matches("label:06:00 · Caution")?);
+        assert!(app.screen().matches("label:07:00 · Go")?);
         assert!(app.shows("Offline advisor · no network needed"));
         assert!(!app.screen().matches("id:plan-morning-08-12")?);
         assert!(!app.screen().matches("id:guidance-what")?);

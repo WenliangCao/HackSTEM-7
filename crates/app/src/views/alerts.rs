@@ -94,7 +94,7 @@ fn offline_ready_banner(store: AppStore) -> impl IntoElement {
             36.0,
             10.0,
             || go_tone().surface,
-            || go_tone().solid,
+            || go_tone().on_surface,
         ))
         .child(
             view()
@@ -162,7 +162,7 @@ fn alert_row(store: AppStore, alert: ReadSignal<FieldAlert>) -> impl IntoElement
                     30.0,
                     15.0,
                     move || tone().surface,
-                    move || tone().solid,
+                    move || tone().on_surface,
                 )),
         )
         .child(

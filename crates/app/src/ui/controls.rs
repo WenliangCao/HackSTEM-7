@@ -2,7 +2,7 @@ use nsh_base::{ButtonElement, Input, SwitchElement, button, input, switch, theme
 use nsh_core::prelude::*;
 
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
-use crate::ui::theme::{SemanticTone, grabber_color, switch_track_off};
+use crate::ui::theme::{SemanticTone, grabber_color, switch_thumb, switch_track_off};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -250,7 +250,7 @@ pub fn styled_switch(
             s.w(px(27.0))
                 .h(px(27.0))
                 .rounded_full()
-                .bg(move || theme().card)
+                .bg(switch_thumb)
                 .checked(|c| c.translate_x(px(20.0)))
         })
         .child(text(label).text_sm().font_weight(FontWeight::MEDIUM))

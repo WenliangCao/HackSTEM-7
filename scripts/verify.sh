@@ -76,13 +76,14 @@ verify_ios() {
   local cold=0 mem=0 appearance shot start pid
   for appearance in light dark; do
     xcrun simctl ui "$udid" appearance "$appearance"
-    for shot in decision windows windows-7d assistant alerts settings site-sheet task-sheet; do
+    for shot in decision windows windows-7d assistant alerts settings site-sheet task-sheet offline; do
       local link="$SCHEME?tab=$shot&settings=0&sheet=none&range=24h&offline=0"
       case "$shot" in
         windows-7d) link="$SCHEME?tab=windows&settings=0&sheet=none&range=7d&offline=0" ;;
         settings) link="$SCHEME?tab=decision&settings=1&sheet=none&range=24h&offline=0" ;;
         site-sheet) link="$SCHEME?tab=decision&settings=0&sheet=site&range=24h&offline=0" ;;
         task-sheet) link="$SCHEME?tab=decision&settings=0&sheet=task&range=24h&offline=0" ;;
+        offline) link="$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=1" ;;
       esac
       start=$(now_ms)
       pid=$(SIMCTL_CHILD_FIELDSAFETY_LINK="$link" xcrun simctl launch --terminate-running-process "$udid" "$BUNDLE_ID" | awk '{print $NF}')
@@ -140,6 +141,8 @@ verify_android() {
     adb exec-out screencap -p >"$OUT/$appearance-site-sheet.png"
     adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=task&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
     adb exec-out screencap -p >"$OUT/$appearance-task-sheet.png"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=1' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb exec-out screencap -p >"$OUT/$appearance-offline.png"
     adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
     if [ "$appearance" = light ]; then
       mem=$(adb shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
@@ -203,6 +206,9 @@ for appearance in light dark; do
   adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=task&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
   sleep "$SETTLE"
   adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-task-sheet.png"
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=1' -p $BUNDLE_ID" >/dev/null
+  sleep "$SETTLE"
+  adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-offline.png"
   adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
   if [ "$appearance" = light ]; then
     MEM=$(adb -s "$SERIAL" shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')

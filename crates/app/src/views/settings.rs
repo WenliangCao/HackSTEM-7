@@ -12,7 +12,7 @@ use crate::ui::controls::{
     segmented_container, segmented_option, sheet_grabber, styled_input, styled_switch,
 };
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
-use crate::ui::theme::text_subtle;
+use crate::ui::theme::{scrim_color, text_subtle};
 
 pub fn settings_sheet() -> impl IntoElement {
     let store = app_store();
@@ -31,7 +31,7 @@ pub fn settings_sheet() -> impl IntoElement {
                 .bg(|| theme().background)
                 .rounded_t(px(24.0))
         })
-        .backdrop_style(|style| style.bg(|| theme().foreground.opacity(0.24)))
+        .backdrop_style(|style| style.bg(scrim_color))
         .child(settings_content())
 }
 
@@ -70,9 +70,9 @@ fn SettingsContent() -> impl IntoElement {
                 .child(
                     view()
                         .px_4()
-                        .pt_2()
-                        .pb(px(40.0))
-                        .gap_2()
+                        .pt_1()
+                        .pb(px(32.0))
+                        .gap_1()
                         .child(language_section(store))
                         .child(role_section(store))
                         .child(ai_section(store))
@@ -105,8 +105,8 @@ fn settings_section(key: &'static str) -> View {
     view().child(
         view()
             .px_1()
-            .pt_4()
-            .pb_3()
+            .pt(px(12.0))
+            .pb(px(6.0))
             .child(section_title(move || t!(key))),
     )
 }
@@ -185,7 +185,7 @@ fn language_row(store: AppStore, pref: LanguagePreference, id: &'static str) -> 
 
 fn role_section(store: AppStore) -> impl IntoElement {
     settings_section("settings_role").child(
-        grouped_card(16.0).p_3().child(
+        grouped_card(16.0).p_2().child(
             segmented_container()
                 .child(segmented_option(
                     move || t!("role_technician"),
@@ -405,7 +405,7 @@ fn diagnostics_section(store: AppStore) -> impl IntoElement {
                         .items_center()
                         .gap_3()
                         .px_4()
-                        .min_h(px(52.0))
+                        .min_h(px(46.0))
                         .child(diagnostic_icon(Icon::WifiOff))
                         .child(row_label("settings_offline_toggle"))
                         .child(
@@ -461,7 +461,7 @@ fn diagnostics_section(store: AppStore) -> impl IntoElement {
                         .items_center()
                         .gap_3()
                         .px_4()
-                        .min_h(px(52.0))
+                        .min_h(px(46.0))
                         .child(diagnostic_icon(Icon::Database))
                         .child(row_label("settings_offline_cache"))
                         .child(
@@ -556,7 +556,7 @@ fn row_button(id: &'static str) -> ButtonElement {
         .flex_row()
         .items_center()
         .gap_3()
-        .min_h(px(52.0))
+        .min_h(px(46.0))
         .px_4()
         .py_2()
         .hover(|style| style.bg(|| theme().muted))
