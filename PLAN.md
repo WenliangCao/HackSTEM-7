@@ -276,15 +276,13 @@ HackSTEM-7/
 
 ## 7. 性能指标（Pitch 卖点，用实测数字说话）
 
-在 iOS 模拟器 / 真机与 Android 模拟器上实测并写进 Pitch：
+以下为本仓库在 Apple M5 上实测得到的数据（2026-11-20），未测项明确标注待补测：
 
-- 安装包体积（`.ipa` / `.apk`）；
-- 冷启动到首屏结论的耗时；
-- 常驻内存；
-- `evaluator` 对 6 任务 × 7 天 × 逐小时的完整评估耗时（`cargo bench` 或简单计时）；
-- 单次预报缓存体积，及离线可评估时长。
-
-不写未经测量的数字。
+- **iOS Simulator `.app` 安装包体积**（`nsh package crates/app --target ios-simulator`）：未压缩 **28 MB**，ZIP 压缩后（近似 `.ipa` 分发体积）**9.7 MB**；链接 `UserNotifications.framework`，无 QuickJS / 无 WebView。
+- **macOS `.app` 安装包体积**（`nsh package crates/app --target macos`）：未压缩 **31 MB**。
+- **全量安全评估耗时**（`evaluator::evaluate` 覆盖全部 6 任务 × 7 天 × 168 小时，100 次迭代均值，`crates/providers/tests/end_to_end_tests.rs`）：Release **167.4 µs（0.17 ms）**，Debug **1,116.8 µs（1.12 ms）**。
+- **单次 7 天（168 h）预报缓存体积**：JSON 序列化 **56,128 bytes（54.8 KB）**，支持完整 168 小时离线评估（占 NSH 5 MB Storage 配额约 1.1%）。
+- **待补测项**（待本机安装 iOS Simulator Runtime / Android SDK 后采集）：真机/模拟器冷启动耗时、常驻内存、Android `.apk` 体积。
 
 ---
 
