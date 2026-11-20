@@ -1,7 +1,7 @@
 # HackSTEM Field Safety Assistant — Pure Rust + NSH 架构与实施计划
 
 > **核心命题**：*Can I safely perform this task, at this place, at this time?*
-> **技术栈**：全 Rust（`Cargo Workspace` + `longbridge/nsh` 0.6.1 原生 UI 框架；目标平台 **iOS（主演示）/ Android / macOS（开发迭代）**，不做 Web 端）
+> **技术栈**：全 Rust（`Cargo Workspace` + `longbridge/nsh` 0.6.1 原生 UI 框架；目标平台 **iOS 15.0+（主演示）/ Android 8.0 API 26+ / macOS（开发迭代）**，最低系统版本沿用 NSH 默认不提高，不做 Web 端）
 > **目标成熟度**：直冲官方 **Level 4（Resilient / Offline Alerting + AI Decision Support）**
 > **比赛日期**：2026-12-03（1 天冲刺，面向 Siemens Energy 评委团）
 > **核心卖点**：原生 Rust 端侧计算带来的**极高性能、极低资源占用**（无 JS 运行时、无 WebView），配合确定性安全内核 + 多协议 LLM。
@@ -238,10 +238,10 @@ HackSTEM-7/
 - **能力配置**：因用户需在比赛当天自由填写任意 AI `base_url` 与官方 `MyWeather&Energy` endpoint，`nsh.json` 省略 `capabilities` 白名单（NSH 默认放行 HTTPS `fetch` 与 `notifications`，同时继续限制 sockets/host/webview.input）。
 - **Phase 0 实测结论（2026-11-20 已验证）**：
   - **已通过**：`nsh 0.6.1 (2f51d86)` 安装成功；`fetch`（已实测 Open-Meteo Hardegsen 返回 `m/s` 与 `icon_d2` `lightning_potential` J/kg）、`Storage`（5 MB 配额）、`t!` + `set_locale`（`locales/{en,de,es}.toml` 自动编译为 `translations.json`）、`nsh_core::mobile::tab_bar`、`show_notification`、`objc2-user-notifications`（`UNCalendarNotificationTrigger` + `removePendingNotificationRequestsWithIdentifiers` 在 `ios-simulator` 打包中成功链接 `UserNotifications.framework`）全部通过。
-  - **已验证打包**：`nsh package --target macos`（28 MB，2.3s）、`nsh package --target ios-simulator`（25 MB，2.2s）；`nsh_testing::Headless` 在 `Os::Ios` / `Os::Android` / `Os::MacOs` 全部通过（注意：`Headless` 默认 `Os::Ios` + `tab_bar: true`，原生 `TabBar` 不接受无头点击事件，无头交互测试切换 Tab 时传 `tab_bar: false` 或 `Os::MacOs`；`Locale::parse` 直接返回 `Option<Locale>`）。
-  - **环境阻塞与绕行**：
-    1. 本机 Xcode 27.2 已装 `iphoneos27.2` / `iphonesimulator27.2` SDK（可编译打包 `.app`），但未下载 iOS Simulator Runtime 镜像（`xcrun simctl list runtimes` 为空）→ 绕行：用 macOS 移动视口 + `Os::Ios` 无头测试完成功能与视觉验证，并持续跑通 `nsh package --target ios-simulator`；需要真机/模拟器启动时再执行 `xcodebuild -downloadPlatform iOS`。
-    2. 本机已装 `openjdk@21` 与 Android Rust targets，但未装 Android SDK/NDK/Emulator（`nsh package --target android` 报错 `Android SDK not found: install it and set ANDROID_HOME`）→ 绕行：保持 `Os::Android` 无头测试全绿（含 `on_back_press` 与 `TabBar`），待安装 Android SDK/NDK 并设置 `ANDROID_HOME` 后直接打包 APK。
+  - **全平台模拟器实机验收已全部通过**：
+    - **iOS**：已安装 `iOS 27.2 (24B8117)` Simulator Runtime，在 **iPhone 18 Pro**（1206×2622，非 Pro Max）完成 `nsh package crates/app --target ios-simulator` 安装运行及亮/暗双色截图视觉验收；最低系统版本保持 NSH 默认 **iOS 15.0+**。
+    - **Android**：已安装 `android-commandlinetools`、`platforms;android-35`、`build-tools;35.0.1`、`platform-tools`、`emulator`、`ndk;30.0.16248370`、`system-images;android-35;google_apis;arm64-v8a` 及 `system-images;android-26;google_apis;arm64-v8a`；完成 `hackstem-api35`（Pixel 8 / Android 15）亮/暗双色截图验收与 `hackstem-api26`（Android 8.0 / API 26）最低版本兼容性冒烟测试（0 崩溃）；`AndroidManifest.xml` 实测 `minSdkVersion=26`、`targetSdkVersion=35`、`POST_NOTIFICATIONS` 已声明。
+    - **无头测试注意点**：`Headless` 默认 `Os::Ios` + `tab_bar: true`，原生 `TabBar` 不接受无头点击事件，无头切换 Tab 测试传 `Os::MacOs`；`Locale::parse` 直接返回 `Option<Locale>`。
 
 ---
 
@@ -276,13 +276,20 @@ HackSTEM-7/
 
 ## 7. 性能指标（Pitch 卖点，用实测数字说话）
 
-以下为本仓库在 Apple M5 上实测得到的数据（2026-11-20），未测项明确标注待补测：
+以下全部为本仓库在 Apple M5（16 GB RAM）上于 2026-11-20 实测得到的数据：
 
-- **iOS Simulator `.app` 安装包体积**（`nsh package crates/app --target ios-simulator`）：未压缩 **28 MB**，ZIP 压缩后（近似 `.ipa` 分发体积）**9.7 MB**；链接 `UserNotifications.framework`，无 QuickJS / 无 WebView。
-- **macOS `.app` 安装包体积**（`nsh package crates/app --target macos`）：未压缩 **31 MB**。
-- **全量安全评估耗时**（`evaluator::evaluate` 覆盖全部 6 任务 × 7 天 × 168 小时，100 次迭代均值，`crates/providers/tests/end_to_end_tests.rs`）：Release **167.4 µs（0.17 ms）**，Debug **1,116.8 µs（1.12 ms）**。
-- **单次 7 天（168 h）预报缓存体积**：JSON 序列化 **56,128 bytes（54.8 KB）**，支持完整 168 小时离线评估（占 NSH 5 MB Storage 配额约 1.1%）。
-- **待补测项**（待本机安装 iOS Simulator Runtime / Android SDK 后采集）：真机/模拟器冷启动耗时、常驻内存、Android `.apk` 体积。
+- **iOS（iPhone 18 Pro，iOS 27.2 Simulator，最低支持 iOS 15.0+）**：
+  - `.app` 体积：未压缩 **28 MB**，ZIP 压缩后（近似 `.ipa` 分发体积）**9.7 MB**（链接 `UserNotifications.framework`，无 QuickJS / 无 WebView）。
+  - 冷启动耗时：`xcrun simctl launch` 3 次均值 **244.0 ms**（228.6 / 244.4 / 259.0 ms）。
+  - 常驻物理内存（`footprint` 前台渲染稳态）：**22–26 MB**（峰值 **26 MB**）。
+- **Android（Pixel 8 模拟器，最低支持 Android 8.0 API 26+）**：
+  - `.apk` 体积（双 ABI `arm64-v8a` + `armeabi-v7a`，16 KB 页对齐未压缩 `.so`）：**69 MB（72,671,840 bytes）**；其中 `classes.dex` 仅 **510 KB**、`lib/arm64-v8a/libnsh.so` 41.5 MB、`lib/armeabi-v7a/libnsh.so` 27.5 MB。
+  - **Android 15（API 35，`hackstem-api35`）**：冷启动 `am start -W TotalTime` 3 次均值 **283.7 ms**（344 / 266 / 241 ms；增量重装后实测 167 ms）；常驻内存 `dumpsys meminfo` **TOTAL PSS 44.4 MB**（Native Heap **13.1 MB**，Dalvik Heap **1.79 MB**）。
+  - **Android 8.0（API 26，`hackstem-api26` 最低版本冒烟）**：冷启动 `TotalTime` **88 ms**；常驻内存 **TOTAL PSS 42.3 MB**；`logcat` 零崩溃。
+- **macOS（开发预览）**：`.app` 体积 **31 MB**。
+- **核心端侧计算与离线缓存**：
+  - 全量安全评估耗时（`evaluator::evaluate` 覆盖全部 6 任务 × 7 天 × 168 小时，100 次均值，`crates/providers/tests/end_to_end_tests.rs`）：Release **167.4 µs（0.17 ms）**，Debug **1,116.8 µs（1.12 ms）**。
+  - 单次 7 天（168 h）预报缓存体积：JSON 序列化 **56,128 bytes（54.8 KB）**，支持完整 168 小时离线评估（仅占 NSH 5 MB Storage 配额约 1.1%）。
 
 ---
 

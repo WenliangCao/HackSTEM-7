@@ -68,11 +68,28 @@ fn bottom_navigation(store: AppStore) -> impl IntoElement {
         move || {
             tab_bar()
                 .items(move || {
+                    let is_android = os() == Os::Android;
                     vec![
-                        TabBarItem::new(t!("tab_decision")).icon("shield.checkered"),
-                        TabBarItem::new(t!("tab_windows")).icon("calendar.badge.clock"),
-                        TabBarItem::new(t!("tab_assistant")).icon("sparkles"),
-                        TabBarItem::new(t!("tab_alerts")).icon("bell.badge"),
+                        TabBarItem::new(t!("tab_decision")).icon(if is_android {
+                            "android:ic_menu_compass"
+                        } else {
+                            "shield.checkered"
+                        }),
+                        TabBarItem::new(t!("tab_windows")).icon(if is_android {
+                            "android:ic_menu_my_calendar"
+                        } else {
+                            "calendar.badge.clock"
+                        }),
+                        TabBarItem::new(t!("tab_assistant")).icon(if is_android {
+                            "android:ic_menu_help"
+                        } else {
+                            "sparkles"
+                        }),
+                        TabBarItem::new(t!("tab_alerts")).icon(if is_android {
+                            "android:ic_popup_reminder"
+                        } else {
+                            "bell.badge"
+                        }),
                     ]
                 })
                 .selected_index(store.active_tab)
