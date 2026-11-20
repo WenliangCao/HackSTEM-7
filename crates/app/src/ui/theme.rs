@@ -1,0 +1,82 @@
+use hackstem_core::{Action, MetricStatus, RiskLevel};
+use nsh_base::{Theme, theme};
+use nsh_core::prelude::AdaptiveColor;
+
+pub const EMBEDDED_THEME_JSON: &str = include_str!("../../theme.json");
+
+pub fn embedded_theme_tokens() -> nsh_core::element::Tokens {
+    Theme::from_json(EMBEDDED_THEME_JSON)
+        .expect("embedded theme.json is valid")
+        .into_tokens()
+}
+
+#[derive(Clone, Copy)]
+pub struct SemanticTone {
+    pub solid: AdaptiveColor,
+    pub surface: AdaptiveColor,
+    pub on_surface: AdaptiveColor,
+}
+
+fn custom(name: &str, fallback: AdaptiveColor) -> AdaptiveColor {
+    theme().color(name).unwrap_or(fallback)
+}
+
+pub fn go_tone() -> SemanticTone {
+    let t = theme();
+    SemanticTone {
+        solid: custom("safety-go", t.primary),
+        surface: custom("safety-go-bg", t.secondary),
+        on_surface: custom("safety-go-fg", t.foreground),
+    }
+}
+
+pub fn caution_tone() -> SemanticTone {
+    let t = theme();
+    SemanticTone {
+        solid: custom("safety-caution", t.primary),
+        surface: custom("safety-caution-bg", t.secondary),
+        on_surface: custom("safety-caution-fg", t.foreground),
+    }
+}
+
+pub fn nogo_tone() -> SemanticTone {
+    let t = theme();
+    SemanticTone {
+        solid: custom("safety-nogo", t.destructive),
+        surface: custom("safety-nogo-bg", t.secondary),
+        on_surface: custom("safety-nogo-fg", t.foreground),
+    }
+}
+
+pub fn offline_tone() -> SemanticTone {
+    let t = theme();
+    SemanticTone {
+        solid: custom("offline-accent", t.primary),
+        surface: custom("offline-bg", t.secondary),
+        on_surface: custom("offline-fg", t.foreground),
+    }
+}
+
+pub fn action_tone(action: Action) -> SemanticTone {
+    match action {
+        Action::Go => go_tone(),
+        Action::Delay => caution_tone(),
+        Action::NoGo => nogo_tone(),
+    }
+}
+
+pub fn risk_tone(risk: RiskLevel) -> SemanticTone {
+    match risk {
+        RiskLevel::Low => go_tone(),
+        RiskLevel::Caution => caution_tone(),
+        RiskLevel::High => nogo_tone(),
+    }
+}
+
+pub fn metric_tone(status: MetricStatus) -> SemanticTone {
+    match status {
+        MetricStatus::Ok => go_tone(),
+        MetricStatus::Warn => caution_tone(),
+        MetricStatus::Exceeded => nogo_tone(),
+    }
+}

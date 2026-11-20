@@ -1,0 +1,964 @@
+use std::collections::HashMap;
+
+use chrono::{Duration, NaiveDateTime, NaiveTime};
+use hackstem_core::{
+    Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
+    LocaleCode, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel, Role, ScheduledAlert,
+    Site, SitesConfig, TaskId, TasksConfig, WhatIfIntentKind, alerts, cache, config, evaluator,
+    intent, offline_advisor, sms, what_if,
+};
+use hackstem_providers::ai::prompt::{
+    build_assessment_explanation_prompt, build_intent_prompt, build_what_if_explanation_prompt,
+};
+use hackstem_providers::weather::fixture::FixtureProvider;
+use hackstem_providers::weather::my_weather_energy::MyWeatherEnergyProvider;
+use hackstem_providers::weather::open_meteo::OpenMeteoProvider;
+use hackstem_providers::{
+    AiConfig, AiPrompt, AiProtocolKind, WeatherFetchSpec, WeatherProvider, protocol_for,
+};
+use nsh_core::i18n::{Translations, set_locale};
+use nsh_core::notifications::Notification;
+use nsh_core::platform::Locale;
+use nsh_core::prelude::*;
+
+use crate::{ios_notif, net, store};
+
+pub const EMBEDDED_EN_TOML: &str = include_str!("../locales/en.toml");
+pub const EMBEDDED_DE_TOML: &str = include_str!("../locales/de.toml");
+pub const EMBEDDED_ES_TOML: &str = include_str!("../locales/es.toml");
+
+pub fn embedded_translations() -> Translations {
+    let mut map = HashMap::new();
+    for (code, raw) in [
+        ("en", EMBEDDED_EN_TOML),
+        ("de", EMBEDDED_DE_TOML),
+        ("es", EMBEDDED_ES_TOML),
+    ] {
+        let parsed: HashMap<String, String> =
+            toml::from_str(raw).expect("embedded locale TOML is valid flat string map");
+        map.insert(code.to_owned(), parsed);
+    }
+    Translations::from_map(map)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeatherProviderKind {
+    Fixture,
+    OpenMeteo,
+    MyWeatherEnergy,
+}
+
+impl WeatherProviderKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixture => "fixture",
+            Self::OpenMeteo => "open_meteo",
+            Self::MyWeatherEnergy => "my_weather_energy",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "open_meteo" => Self::OpenMeteo,
+            "my_weather_energy" => Self::MyWeatherEnergy,
+            _ => Self::Fixture,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub id: u64,
+    pub is_user: bool,
+    pub text: SharedString,
+    pub source: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmsOutboxEntry {
+    pub id: u64,
+    pub timestamp_label: SharedString,
+    pub payload: SharedString,
+    pub char_count: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct AppStore {
+    pub active_tab: Signal<u32>,
+    pub role: Signal<Role>,
+    pub sites: Signal<Vec<Site>>,
+    pub site_id: Signal<String>,
+    pub task_id: Signal<TaskId>,
+    pub planned_day_offset: Signal<i64>,
+    pub planned_start_hour: Signal<u32>,
+    pub planned_duration_hours: Signal<u32>,
+    pub locale: Signal<LocaleCode>,
+    pub settings_open: Signal<bool>,
+    pub offline_mode: Signal<bool>,
+    pub weather_provider: Signal<WeatherProviderKind>,
+    pub ai_config: Signal<AiConfig>,
+    pub ai_test_status: Signal<SharedString>,
+    pub forecast: Signal<ForecastSeries>,
+    pub cache_bytes: Signal<usize>,
+    pub cache_status: Signal<CacheStatus>,
+    pub report: Signal<AssessmentReport>,
+    pub advice: Signal<AdvisorOutput>,
+    pub alerts_timeline: Signal<Vec<ScheduledAlert>>,
+    pub sms_preview: Signal<SharedString>,
+    pub sms_outbox: Signal<Vec<SmsOutboxEntry>>,
+    pub notif_status: Signal<SharedString>,
+    pub loading_forecast: Signal<bool>,
+    pub loading_ai: Signal<bool>,
+    pub status_notice: Signal<Option<SharedString>>,
+    pub selected_hour_index: Signal<Option<usize>>,
+    pub chat_messages: Signal<Vec<ChatMessage>>,
+
+    app_config: Stored<AppConfig>,
+    tasks_config: Stored<TasksConfig>,
+    providers_config: Stored<ProvidersConfig>,
+    next_id: Stored<u64>,
+    scheduled_ios_ids: Stored<Vec<String>>,
+    running_fetch: Stored<Option<Spawned<()>>>,
+    running_ai: Stored<Option<Spawned<()>>>,
+}
+
+pub fn app_store() -> AppStore {
+    use_context::<AppStore>().expect("App root must provide AppStore")
+}
+
+impl AppStore {
+    pub fn new() -> Self {
+        let app_config = config::load_embedded_app_config().expect("embedded app.toml");
+        let sites_config: SitesConfig =
+            config::load_embedded_sites_config().expect("embedded sites.toml");
+        let tasks_config = config::load_embedded_tasks_config().expect("embedded tasks.toml");
+        let providers_config =
+            config::load_embedded_providers_config().expect("embedded providers.toml");
+
+        let initial_site = sites_config
+            .find(&app_config.default_site_id)
+            .cloned()
+            .unwrap_or_else(|| sites_config.sites[0].clone());
+        let initial_role = Role::SiteTechnician;
+        let initial_task = TaskId::BladeDelaminationRepair;
+        let initial_locale = app_config.default_locale;
+        let initial_offline = store::load_offline_mode();
+        let initial_provider = store::load_weather_provider()
+            .map(|raw| WeatherProviderKind::parse(&raw))
+            .unwrap_or(WeatherProviderKind::Fixture);
+
+        let default_ai = AiConfig {
+            protocol: match app_config.ai.protocol.as_str() {
+                "openai_chat" => AiProtocolKind::OpenAiChat,
+                "openai_responses" => AiProtocolKind::OpenAiResponses,
+                "anthropic" => AiProtocolKind::Anthropic,
+                "gemini" => AiProtocolKind::Gemini,
+                _ => AiProtocolKind::Offline,
+            },
+            base_url: app_config.ai.base_url.clone(),
+            api_key: app_config.ai.api_key.clone(),
+            model: app_config.ai.model.clone(),
+            timeout_secs: app_config.ai.timeout_secs,
+        };
+        let initial_ai = store::load_ai_config().unwrap_or(default_ai);
+
+        let initial_forecast = store::load_forecast(&initial_site.id)
+            .unwrap_or_else(|| load_fixture_forecast(&initial_site));
+        let initial_bytes = serde_json::to_string(&initial_forecast)
+            .map(|s| s.len())
+            .unwrap_or(0);
+
+        let planned = compute_planned_period(&initial_forecast, 0, 8, 8);
+        let now_ms = reference_now_ms(&initial_forecast);
+        let eval_opts = EvalOptions {
+            now_epoch_ms: now_ms,
+            stale_after_hours: app_config.stale_after_hours,
+            post_window_buffer_hours: app_config.post_window_buffer_hours,
+        };
+        let task_spec = tasks_config
+            .find(initial_task)
+            .expect("embedded tasks.toml contains initial task");
+        let initial_report = evaluator::evaluate(
+            &initial_forecast,
+            initial_role,
+            task_spec,
+            planned,
+            eval_opts,
+        );
+        let initial_cache = cache::compute_cache_status(
+            &initial_forecast,
+            now_ms,
+            app_config.stale_after_hours,
+        );
+        let initial_advice = offline_advisor::explain_assessment(&initial_report, initial_locale);
+        let initial_alerts = alerts::generate_alert_timeline(&initial_report);
+        let initial_sms = SharedString::from(sms::format_sms_alert(&initial_report));
+
+        let store = Self {
+            active_tab: signal(0),
+            role: signal(initial_role),
+            sites: signal(sites_config.sites),
+            site_id: signal(initial_site.id),
+            task_id: signal(initial_task),
+            planned_day_offset: signal(0),
+            planned_start_hour: signal(8),
+            planned_duration_hours: signal(8),
+            locale: signal(initial_locale),
+            settings_open: signal(false),
+            offline_mode: signal(initial_offline),
+            weather_provider: signal(initial_provider),
+            ai_config: signal(initial_ai),
+            ai_test_status: signal(SharedString::from("")),
+            forecast: signal(initial_forecast),
+            cache_bytes: signal(initial_bytes),
+            cache_status: signal(initial_cache),
+            report: signal(initial_report),
+            advice: signal(initial_advice),
+            alerts_timeline: signal(initial_alerts),
+            sms_preview: signal(initial_sms),
+            sms_outbox: signal(Vec::new()),
+            notif_status: signal(SharedString::from("")),
+            loading_forecast: signal(false),
+            loading_ai: signal(false),
+            status_notice: signal(None),
+            selected_hour_index: signal(None),
+            chat_messages: signal(Vec::new()),
+            app_config: stored(app_config),
+            tasks_config: stored(tasks_config),
+            providers_config: stored(providers_config),
+            next_id: stored(1),
+            scheduled_ios_ids: stored(Vec::new()),
+            running_fetch: stored(None),
+            running_ai: stored(None),
+        };
+        set_locale(Locale::parse(initial_locale.as_str()));
+        store
+    }
+
+    pub fn current_site(&self) -> Site {
+        let id = self.site_id.get();
+        self.sites.with(|list| {
+            list.iter()
+                .find(|s| s.id == id)
+                .cloned()
+                .unwrap_or_else(|| list[0].clone())
+        })
+    }
+
+    pub fn current_site_untracked(&self) -> Site {
+        let id = self.site_id.get_untracked();
+        self.sites.with_untracked(|list| {
+            list.iter()
+                .find(|s| s.id == id)
+                .cloned()
+                .unwrap_or_else(|| list[0].clone())
+        })
+    }
+
+    pub fn tasks_for_current_role(&self) -> Vec<TaskId> {
+        self.role.get().default_tasks().to_vec()
+    }
+
+    pub fn task_spec(&self, id: TaskId) -> hackstem_core::TaskSpec {
+        self.tasks_config
+            .with(|cfg| cfg.find(id).cloned())
+            .expect("task exists in embedded config")
+    }
+
+    pub fn select_role(&self, role: Role) {
+        let current_task = self.task_id.get_untracked();
+        let next_task = if role.default_tasks().contains(&current_task) {
+            current_task
+        } else {
+            role.default_tasks()[0]
+        };
+        batch(|| {
+            self.role.set(role);
+            self.task_id.set(next_task);
+            self.selected_hour_index.set(None);
+        });
+        self.recompute();
+    }
+
+    pub fn select_task(&self, task: TaskId) {
+        batch(|| {
+            self.task_id.set(task);
+            self.selected_hour_index.set(None);
+        });
+        self.recompute();
+    }
+
+    pub fn select_site(&self, site_id: String) {
+        self.site_id.set(site_id.clone());
+        self.selected_hour_index.set(None);
+        let site = self.current_site_untracked();
+        if let Some(cached) = store::load_forecast(&site.id) {
+            self.apply_forecast(cached, false);
+        } else {
+            let fallback = load_fixture_forecast(&site);
+            self.apply_forecast(fallback, false);
+        }
+        if !self.offline_mode.get_untracked()
+            && self.weather_provider.get_untracked() != WeatherProviderKind::Fixture
+        {
+            self.refresh_forecast();
+        }
+    }
+
+    pub fn apply_custom_coordinates(&self, name: String, lat: f64, lon: f64, timezone: String) {
+        let clean_name = if name.trim().is_empty() {
+            format!("Custom ({lat:.2}, {lon:.2})")
+        } else {
+            name.trim().to_owned()
+        };
+        let clean_tz = if timezone.trim().is_empty() {
+            "Europe/Berlin".to_owned()
+        } else {
+            timezone.trim().to_owned()
+        };
+        let custom = Site {
+            id: "custom".to_owned(),
+            name: clean_name,
+            lat,
+            lon,
+            timezone: clean_tz,
+        };
+        self.sites.update(|list| {
+            if let Some(existing) = list.iter_mut().find(|s| s.id == "custom") {
+                *existing = custom.clone();
+            } else {
+                list.push(custom.clone());
+            }
+        });
+        self.select_site("custom".to_owned());
+    }
+
+    pub fn set_planned_window(&self, day_offset: i64, start_hour: u32, duration_hours: u32) {
+        batch(|| {
+            self.planned_day_offset.set(day_offset.clamp(0, 6));
+            self.planned_start_hour.set(start_hour.min(23));
+            self.planned_duration_hours.set(duration_hours.clamp(1, 16));
+        });
+        self.recompute();
+    }
+
+    pub fn set_locale_code(&self, code: LocaleCode) {
+        self.locale.set(code);
+        set_locale(Locale::parse(code.as_str()));
+        self.recompute();
+    }
+
+    pub fn toggle_offline(&self, offline: bool) {
+        self.offline_mode.set(offline);
+        store::save_offline_mode(offline);
+        if offline {
+            self.status_notice
+                .set(Some("Offline mode active: using cached forecast & local engine".into()));
+        } else {
+            self.status_notice.set(None);
+        }
+        self.recompute();
+    }
+
+    pub fn set_weather_provider(&self, kind: WeatherProviderKind) {
+        self.weather_provider.set(kind);
+        store::save_weather_provider(kind.as_str());
+        self.refresh_forecast();
+    }
+
+    pub fn update_ai_config(&self, config: AiConfig) {
+        self.ai_config.set(config.clone());
+        store::save_ai_config(&config);
+        self.ai_test_status.set(SharedString::from(""));
+        self.refresh_ai_explanation();
+    }
+
+    pub fn recompute(&self) {
+        let forecast = self.forecast.get_untracked();
+        let role = self.role.get_untracked();
+        let task = self.task_id.get_untracked();
+        let day_offset = self.planned_day_offset.get_untracked();
+        let start_hour = self.planned_start_hour.get_untracked();
+        let duration = self.planned_duration_hours.get_untracked();
+        let locale = self.locale.get_untracked();
+        let stale_after = self.app_config.with(|c| c.stale_after_hours);
+        let buffer_hours = self.app_config.with(|c| c.post_window_buffer_hours);
+
+        let now_ms = reference_now_ms(&forecast);
+        let planned = compute_planned_period(&forecast, day_offset, start_hour, duration);
+        let spec = self.task_spec(task);
+        let eval_opts = EvalOptions {
+            now_epoch_ms: now_ms,
+            stale_after_hours: stale_after,
+            post_window_buffer_hours: buffer_hours,
+        };
+        let report = evaluator::evaluate(&forecast, role, &spec, planned, eval_opts);
+        let c_status = cache::compute_cache_status(&forecast, now_ms, stale_after);
+        let timeline = alerts::generate_alert_timeline(&report);
+        let sms_text = SharedString::from(sms::format_sms_alert(&report));
+        let offline_advice = offline_advisor::explain_assessment(&report, locale);
+
+        let prev_ids = self.scheduled_ios_ids.with(|v| v.clone());
+        let pre_armed: Vec<_> = timeline
+            .iter()
+            .filter(|a| a.channel == hackstem_core::AlertChannel::PreArmedOffline)
+            .cloned()
+            .collect();
+        if ios_notif::sync_scheduled_alerts(&prev_ids, &pre_armed, &forecast.site.timezone).is_ok()
+        {
+            let next_ids = pre_armed.iter().map(|a| a.id.clone()).collect();
+            self.scheduled_ios_ids.with(|v| *v = next_ids);
+        }
+
+        batch(|| {
+            self.cache_status.set(c_status);
+            self.report.set(report);
+            self.alerts_timeline.set(timeline);
+            self.sms_preview.set(sms_text);
+            self.advice.set(offline_advice);
+        });
+        self.refresh_ai_explanation();
+    }
+
+    fn apply_forecast(&self, forecast: ForecastSeries, persist: bool) {
+        let bytes = if persist {
+            store::save_forecast(&forecast.site.id, &forecast).unwrap_or_else(|_| {
+                serde_json::to_string(&forecast).map(|s| s.len()).unwrap_or(0)
+            })
+        } else {
+            serde_json::to_string(&forecast).map(|s| s.len()).unwrap_or(0)
+        };
+        batch(|| {
+            self.forecast.set(forecast);
+            self.cache_bytes.set(bytes);
+        });
+        self.recompute();
+    }
+
+    pub fn refresh_forecast(&self) {
+        let store = *self;
+        if store.offline_mode.get_untracked() {
+            store.status_notice.set(Some(
+                "Offline mode: showing cached forecast (no network call)".into(),
+            ));
+            store.recompute();
+            return;
+        }
+        let kind = store.weather_provider.get_untracked();
+        let site = store.current_site_untracked();
+        let now_ms = nsh_core::time::unix_ms() as i64;
+        let days: u8 = match store.role.get_untracked() {
+            Role::SiteManager => 7,
+            Role::SiteTechnician => 2,
+        };
+        let spec = WeatherFetchSpec {
+            site: site.clone(),
+            from_epoch_ms: now_ms,
+            to_epoch_ms: now_ms + i64::from(days) * 24 * 3_600_000,
+            forecast_days: days,
+        };
+
+        if kind == WeatherProviderKind::Fixture {
+            let fixture = FixtureProvider;
+            if let Ok(series) = fixture.parse_responses(&spec, &[], 0) {
+                store.status_notice.set(None);
+                store.apply_forecast(series, true);
+            }
+            return;
+        }
+
+        if let Some(prev) = store.running_fetch.replace(None) {
+            prev.cancel();
+        }
+        let providers_cfg = store.providers_config.with(|c| c.clone());
+        store.loading_forecast.set(true);
+        store.status_notice.set(None);
+
+        let task = spawn(async move {
+            let result: Result<ForecastSeries, String> = match kind {
+                WeatherProviderKind::OpenMeteo => {
+                    let provider = OpenMeteoProvider::new(providers_cfg.open_meteo);
+                    match provider.build_requests(&spec) {
+                        Ok(reqs) => {
+                            let raw = net::execute_batch(reqs).await;
+                            let mut responses = Vec::new();
+                            let mut first_err = None;
+                            for (idx, item) in raw.into_iter().enumerate() {
+                                match item {
+                                    Ok(resp) => responses.push(resp),
+                                    Err(err) if idx == 0 => {
+                                        first_err = Some(err);
+                                        break;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            if let Some(err) = first_err {
+                                Err(err)
+                            } else {
+                                provider
+                                    .parse_responses(&spec, &responses, now_ms)
+                                    .map_err(|e| e.to_string())
+                            }
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                WeatherProviderKind::MyWeatherEnergy => {
+                    let provider = MyWeatherEnergyProvider::new(providers_cfg.my_weather_energy);
+                    match provider.build_requests(&spec) {
+                        Ok(reqs) => {
+                            let raw = net::execute_batch(reqs).await;
+                            match raw.into_iter().next() {
+                                Some(Ok(resp)) => provider
+                                    .parse_responses(&spec, &[resp], now_ms)
+                                    .map_err(|e| e.to_string()),
+                                Some(Err(e)) => Err(e),
+                                None => Err("empty request batch".into()),
+                            }
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                WeatherProviderKind::Fixture => unreachable!(),
+            };
+
+            store.loading_forecast.set(false);
+            match result {
+                Ok(series) => {
+                    store.status_notice.set(None);
+                    store.apply_forecast(series, true);
+                    let report = store.report.get_untracked();
+                    if report.action != Action::Go || report.risk_level != RiskLevel::Low {
+                        let _ = show_notification(Notification::new(
+                            format!("forecast:{}:{}", report.site.id, report.task.slug()),
+                            format!("{} — {:?}", report.task.short_label(), report.action),
+                            store.sms_preview.get_untracked().to_string(),
+                        ))
+                        .await;
+                    }
+                }
+                Err(err) => {
+                    store.status_notice.set(Some(
+                        format!("Network unavailable ({err}); using cached forecast").into(),
+                    ));
+                }
+            }
+        });
+        store.running_fetch.replace(Some(task));
+    }
+
+    pub fn refresh_ai_explanation(&self) {
+        let store = *self;
+        let cfg = store.ai_config.get_untracked();
+        if store.offline_mode.get_untracked() || cfg.protocol == AiProtocolKind::Offline {
+            return;
+        }
+        let Some(proto) = protocol_for(cfg.protocol) else {
+            return;
+        };
+        if let Some(prev) = store.running_ai.replace(None) {
+            prev.cancel();
+        }
+        let report = store.report.get_untracked();
+        let locale = store.locale.get_untracked();
+        let prompt = build_assessment_explanation_prompt(&report, locale);
+        let req = match proto.build_request(&cfg, &prompt) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        store.loading_ai.set(true);
+        let model_label = SharedString::from(format!("{} ({:?})", cfg.model, cfg.protocol));
+        let task = spawn(async move {
+            let reply = net::execute_http(req)
+                .await
+                .and_then(|resp| proto.parse_response(&resp).map_err(|e| e.to_string()));
+            store.loading_ai.set(false);
+            if let Ok(text) = reply {
+                let mut base = offline_advisor::explain_assessment(&report, locale);
+                base.why = text.trim().to_owned();
+                base.source_label = model_label.to_string();
+                store.advice.set(base);
+            }
+        });
+        store.running_ai.replace(Some(task));
+    }
+
+    pub fn test_ai_connection(&self) {
+        let store = *self;
+        let cfg = store.ai_config.get_untracked();
+        if store.offline_mode.get_untracked() {
+            store
+                .ai_test_status
+                .set("Offline mode active: disable offline mode to test cloud AI".into());
+            return;
+        }
+        let Some(proto) = protocol_for(cfg.protocol) else {
+            store
+                .ai_test_status
+                .set("Offline Deterministic engine active (no cloud call needed)".into());
+            return;
+        };
+        let prompt = AiPrompt {
+            system: "Respond with OK only.".into(),
+            user: "Ping".into(),
+            expect_json: false,
+            max_tokens: 16,
+        };
+        let req = match proto.build_request(&cfg, &prompt) {
+            Ok(r) => r,
+            Err(e) => {
+                store.ai_test_status.set(format!("Config error: {e}").into());
+                return;
+            }
+        };
+        store.ai_test_status.set("Testing connection...".into());
+        spawn(async move {
+            match net::execute_http(req).await {
+                Ok(resp) => match proto.parse_response(&resp) {
+                    Ok(text) => store
+                        .ai_test_status
+                        .set(format!("Connected: {}", text.trim()).into()),
+                    Err(e) => store.ai_test_status.set(format!("Parse error: {e}").into()),
+                },
+                Err(e) => store.ai_test_status.set(format!("Network error: {e}").into()),
+            }
+        });
+    }
+
+    pub fn ask_what_if_chip(&self, kind: WhatIfIntentKind, display_question: String) {
+        let store = *self;
+        store.push_chat(true, display_question.clone(), "User".into());
+        let forecast = store.forecast.get_untracked();
+        let role = store.role.get_untracked();
+        let task = store.task_id.get_untracked();
+        let site = store.current_site_untracked();
+        let base_day = compute_planned_period(
+            &forecast,
+            store.planned_day_offset.get_untracked(),
+            store.planned_start_hour.get_untracked(),
+            store.planned_duration_hours.get_untracked(),
+        )
+        .start
+        .date();
+        let tomorrow = base_day + Duration::days(1);
+        let second_task = match task {
+            TaskId::TowerNacelleInspection => Some(TaskId::BladeDelaminationRepair),
+            _ => Some(TaskId::TowerNacelleInspection),
+        };
+        let parsed = ParsedIntent {
+            intent: kind,
+            task,
+            site: site.id,
+            target_day: match kind {
+                WhatIfIntentKind::Reschedule | WhatIfIntentKind::ChainTasks => Some(tomorrow),
+                WhatIfIntentKind::EarliestWindow | WhatIfIntentKind::Explain => None,
+            },
+            second_task: if kind == WhatIfIntentKind::ChainTasks {
+                second_task
+            } else {
+                None
+            },
+        };
+        store.execute_solved_what_if(parsed, display_question, role);
+    }
+
+    pub fn ask_what_if_freeform(&self, question: String) {
+        let trimmed = question.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let store = *self;
+        store.push_chat(true, trimmed.clone(), "User".into());
+        let cfg = store.ai_config.get_untracked();
+        let role = store.role.get_untracked();
+        let site = store.current_site_untracked();
+        let known_sites = store.sites.get_untracked();
+        let forecast = store.forecast.get_untracked();
+        let today_iso = compute_planned_period(
+            &forecast,
+            store.planned_day_offset.get_untracked(),
+            store.planned_start_hour.get_untracked(),
+            store.planned_duration_hours.get_untracked(),
+        )
+        .start
+        .date()
+        .to_string();
+
+        if store.offline_mode.get_untracked() || cfg.protocol == AiProtocolKind::Offline {
+            let fallback = infer_local_intent(&trimmed, store.task_id.get_untracked(), &site.id, &forecast);
+            store.execute_solved_what_if(fallback, trimmed, role);
+            return;
+        }
+        let Some(proto) = protocol_for(cfg.protocol) else {
+            let fallback = infer_local_intent(&trimmed, store.task_id.get_untracked(), &site.id, &forecast);
+            store.execute_solved_what_if(fallback, trimmed, role);
+            return;
+        };
+        let prompt = build_intent_prompt(&trimmed, role, &site, &known_sites, &today_iso);
+        let req = match proto.build_request(&cfg, &prompt) {
+            Ok(r) => r,
+            Err(_) => {
+                let fallback =
+                    infer_local_intent(&trimmed, store.task_id.get_untracked(), &site.id, &forecast);
+                store.execute_solved_what_if(fallback, trimmed, role);
+                return;
+            }
+        };
+        store.loading_ai.set(true);
+        spawn(async move {
+            let parsed = match net::execute_http(req)
+                .await
+                .and_then(|resp| proto.parse_response(&resp).map_err(|e| e.to_string()))
+                .and_then(|raw| {
+                    intent::parse_and_validate_intent(&raw, &known_sites)
+                        .map_err(|e| e.to_string())
+                }) {
+                Ok(valid) => valid,
+                Err(_) => infer_local_intent(
+                    &trimmed,
+                    store.task_id.get_untracked(),
+                    &site.id,
+                    &forecast,
+                ),
+            };
+            store.loading_ai.set(false);
+            store.execute_solved_what_if(parsed, trimmed, role);
+        });
+    }
+
+    fn execute_solved_what_if(&self, parsed: ParsedIntent, question: String, role: Role) {
+        let store = *self;
+        let forecast = store.forecast.get_untracked();
+        let tasks = store.tasks_config.with(|c| c.clone());
+        let locale = store.locale.get_untracked();
+        let planned = compute_planned_period(
+            &forecast,
+            store.planned_day_offset.get_untracked(),
+            store.planned_start_hour.get_untracked(),
+            store.planned_duration_hours.get_untracked(),
+        );
+        let eval_opts = EvalOptions {
+            now_epoch_ms: reference_now_ms(&forecast),
+            stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
+            post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
+        };
+        match what_if::solve(&parsed, &forecast, role, &tasks, planned, eval_opts) {
+            Ok(result) => {
+                let offline = offline_advisor::explain_what_if(&result, locale);
+                let cfg = store.ai_config.get_untracked();
+                if !store.offline_mode.get_untracked()
+                    && let Some(proto) = protocol_for(cfg.protocol)
+                {
+                    let prompt = build_what_if_explanation_prompt(&result, &question, locale);
+                    if let Ok(req) = proto.build_request(&cfg, &prompt) {
+                        store.loading_ai.set(true);
+                        let source = SharedString::from(format!("{} ({:?})", cfg.model, cfg.protocol));
+                        spawn(async move {
+                            let text = net::execute_http(req)
+                                .await
+                                .and_then(|resp| {
+                                    proto.parse_response(&resp).map_err(|e| e.to_string())
+                                })
+                                .unwrap_or_else(|_| {
+                                    format!("{}\n{}", offline.headline, offline.why)
+                                });
+                            store.loading_ai.set(false);
+                            store.push_chat(false, text, source);
+                        });
+                        return;
+                    }
+                }
+                let reply = format!("{}\n{} {}", offline.headline, offline.action_text, offline.why);
+                store.push_chat(false, reply, offline.source_label.into());
+            }
+            Err(err) => {
+                store.push_chat(
+                    false,
+                    format!("Could not evaluate scenario: {err}"),
+                    "Core Solver".into(),
+                );
+            }
+        }
+    }
+
+    pub fn simulate_emergency_sms(&self) {
+        let payload = self.sms_preview.get_untracked();
+        let char_count = payload.chars().count();
+        let id = self.next_id();
+        let report = self.report.get_untracked();
+        let ts = report
+            .planned
+            .start
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+            .into();
+        self.sms_outbox.update(|list| {
+            list.insert(
+                0,
+                SmsOutboxEntry {
+                    id,
+                    timestamp_label: ts,
+                    payload,
+                    char_count,
+                },
+            );
+        });
+    }
+
+    pub fn send_test_notification(&self) {
+        let store = *self;
+        let report = store.report.get_untracked();
+        let body = store.sms_preview.get_untracked().to_string();
+        spawn(async move {
+            let perm = request_notification_permission().await;
+            let shown = show_notification(Notification::new(
+                format!("manual:{}", report.task.slug()),
+                format!("{} — {:?}", report.task.short_label(), report.action),
+                body,
+            ))
+            .await;
+            store
+                .notif_status
+                .set(format!("Permission: {perm:?} · Dispatched: {shown}").into());
+        });
+    }
+
+    fn push_chat(&self, is_user: bool, text: String, source: SharedString) {
+        let id = self.next_id();
+        self.chat_messages.update(|list| {
+            list.push(ChatMessage {
+                id,
+                is_user,
+                text: text.into(),
+                source,
+            });
+        });
+    }
+
+    fn next_id(&self) -> u64 {
+        self.next_id.with(|n| {
+            let cur = *n;
+            *n += 1;
+            cur
+        })
+    }
+}
+
+impl Default for AppStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn load_fixture_forecast(site: &Site) -> ForecastSeries {
+    let spec = WeatherFetchSpec {
+        site: site.clone(),
+        from_epoch_ms: 0,
+        to_epoch_ms: 0,
+        forecast_days: 2,
+    };
+    FixtureProvider
+        .parse_responses(&spec, &[], 0)
+        .expect("embedded Hardegsen fixture is valid")
+}
+
+fn reference_now_ms(forecast: &ForecastSeries) -> i64 {
+    if forecast.source == "fixture" {
+        forecast.fetched_at_epoch_ms
+    } else {
+        let now = nsh_core::time::unix_ms() as i64;
+        if now > 0 {
+            now
+        } else {
+            forecast.fetched_at_epoch_ms
+        }
+    }
+}
+
+fn compute_planned_period(
+    forecast: &ForecastSeries,
+    day_offset: i64,
+    start_hour: u32,
+    duration_hours: u32,
+) -> PlannedPeriod {
+    let base_date = forecast
+        .hours
+        .first()
+        .map(|h| h.local_time.date())
+        .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
+    let target_date = base_date + Duration::days(day_offset);
+    let start = NaiveDateTime::new(
+        target_date,
+        NaiveTime::from_hms_opt(start_hour.min(23), 0, 0).expect("valid hour"),
+    );
+    let end = start + Duration::hours(i64::from(duration_hours.max(1)));
+    PlannedPeriod { start, end }
+}
+
+fn infer_local_intent(
+    question: &str,
+    current_task: TaskId,
+    site_id: &str,
+    forecast: &ForecastSeries,
+) -> ParsedIntent {
+    let lower = question.to_ascii_lowercase();
+    let base_day = forecast
+        .hours
+        .first()
+        .map(|h| h.local_time.date())
+        .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
+    if lower.contains("two")
+        || lower.contains("zwei")
+        || lower.contains("dos")
+        || lower.contains("chain")
+    {
+        let second = if current_task == TaskId::TowerNacelleInspection {
+            TaskId::BladeDelaminationRepair
+        } else {
+            TaskId::TowerNacelleInspection
+        };
+        ParsedIntent {
+            intent: WhatIfIntentKind::ChainTasks,
+            task: current_task,
+            site: site_id.to_owned(),
+            target_day: Some(base_day + Duration::days(1)),
+            second_task: Some(second),
+        }
+    } else if lower.contains("earliest")
+        || lower.contains("früh")
+        || lower.contains("tempran")
+        || lower.contains("soon")
+    {
+        ParsedIntent {
+            intent: WhatIfIntentKind::EarliestWindow,
+            task: current_task,
+            site: site_id.to_owned(),
+            target_day: None,
+            second_task: None,
+        }
+    } else if lower.contains("tomorrow")
+        || lower.contains("morgen")
+        || lower.contains("mañana")
+        || lower.contains("move")
+        || lower.contains("shift")
+        || lower.contains("verschieb")
+        || lower.contains("mover")
+    {
+        ParsedIntent {
+            intent: WhatIfIntentKind::Reschedule,
+            task: current_task,
+            site: site_id.to_owned(),
+            target_day: Some(base_day + Duration::days(1)),
+            second_task: None,
+        }
+    } else {
+        ParsedIntent {
+            intent: WhatIfIntentKind::Explain,
+            task: current_task,
+            site: site_id.to_owned(),
+            target_day: None,
+            second_task: None,
+        }
+    }
+}

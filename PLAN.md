@@ -233,9 +233,15 @@ HackSTEM-7/
 - **i18n**：`crates/app/locales/` 下放 rust-i18n 格式文件，用 NSH 的 `t!` 和 `set_locale` 实现运行时切换。`nsh-i18n` crate 只是数字/日期格式化的 CLDR 数据，不是翻译 API。
 - **Tab 栏**：系统 TabBar 在 `nsh/mobile`（仅 iOS/Android）；macOS 预览用自绘底部 Tab 作为回退。
 - **测试**：`nsh_testing::Headless` 跑在 `cargo test` 里，不需要 QuickJS。
-- **系统通知**：`nsh_core::prelude` 提供 `request_notification_permission` / `show_notification` / `close_notification` / `set_badge` / `next_notification_press`；iOS 走 Notification Center，Android 需在 `nsh.json` 声明 `notifications` 能力（`nsh package` 会自动写入 `POST_NOTIFICATIONS`）。`Notification` 只有 `id/title/body/silent/sound`，**没有定时触发字段**，只能立即弹出。macOS 上在 `nsh run` 的未打包宿主中不可用，需用签名的 app bundle 测试。
-- **独立打包的 App 没有 host channel**（只有嵌入原生宿主时才有），所以 iOS 后台定时通知要在 `crates/app` 里加一个 `#[cfg(target_os = "ios")]` 小模块，用 `objc2-user-notifications` 直接调用 `UNUserNotificationCenter`。
-- **环境**：本机目前未安装 `nsh` CLI，cargo 缓存里只有 0.5.x（`Afterproof-nsh` 曾需 vendor 补丁）。Phase 0 必须先验证 0.6.1 能在 iOS 模拟器和 Android 模拟器上跑通。
+- **系统通知**：`nsh_core::prelude` 提供 `request_notification_permission` / `show_notification` / `close_notification` / `set_badge` / `next_notification_press`；iOS 走 Notification Center，Android 需允许 `notifications` 能力（`nsh package` 会自动写入 `POST_NOTIFICATIONS`）。`Notification` 只有 `id/title/body/silent/sound`，**没有定时触发字段**，只能立即弹出。macOS 上在 `nsh run` 的未打包宿主中不可用，需用签名的 app bundle 测试。
+- **独立打包的 App 没有 host channel**（只有嵌入原生宿主时才有），所以 iOS 后台定时通知在 `crates/app/src/ios_notif.rs` 用 `#[cfg(target_os = "ios")]` + `objc2-user-notifications 0.3.2` 直接调用 `UNUserNotificationCenter`（零 `unsafe`）。
+- **能力配置**：因用户需在比赛当天自由填写任意 AI `base_url` 与官方 `MyWeather&Energy` endpoint，`nsh.json` 省略 `capabilities` 白名单（NSH 默认放行 HTTPS `fetch` 与 `notifications`，同时继续限制 sockets/host/webview.input）。
+- **Phase 0 实测结论（2026-11-20 已验证）**：
+  - **已通过**：`nsh 0.6.1 (2f51d86)` 安装成功；`fetch`（已实测 Open-Meteo Hardegsen 返回 `m/s` 与 `icon_d2` `lightning_potential` J/kg）、`Storage`（5 MB 配额）、`t!` + `set_locale`（`locales/{en,de,es}.toml` 自动编译为 `translations.json`）、`nsh_core::mobile::tab_bar`、`show_notification`、`objc2-user-notifications`（`UNCalendarNotificationTrigger` + `removePendingNotificationRequestsWithIdentifiers` 在 `ios-simulator` 打包中成功链接 `UserNotifications.framework`）全部通过。
+  - **已验证打包**：`nsh package --target macos`（28 MB，2.3s）、`nsh package --target ios-simulator`（25 MB，2.2s）；`nsh_testing::Headless` 在 `Os::Ios` / `Os::Android` / `Os::MacOs` 全部通过（注意：`Headless` 默认 `Os::Ios` + `tab_bar: true`，原生 `TabBar` 不接受无头点击事件，无头交互测试切换 Tab 时传 `tab_bar: false` 或 `Os::MacOs`；`Locale::parse` 直接返回 `Option<Locale>`）。
+  - **环境阻塞与绕行**：
+    1. 本机 Xcode 27.2 已装 `iphoneos27.2` / `iphonesimulator27.2` SDK（可编译打包 `.app`），但未下载 iOS Simulator Runtime 镜像（`xcrun simctl list runtimes` 为空）→ 绕行：用 macOS 移动视口 + `Os::Ios` 无头测试完成功能与视觉验证，并持续跑通 `nsh package --target ios-simulator`；需要真机/模拟器启动时再执行 `xcodebuild -downloadPlatform iOS`。
+    2. 本机已装 `openjdk@21` 与 Android Rust targets，但未装 Android SDK/NDK/Emulator（`nsh package --target android` 报错 `Android SDK not found: install it and set ANDROID_HOME`）→ 绕行：保持 `Os::Android` 无头测试全绿（含 `on_back_press` 与 `TabBar`），待安装 Android SDK/NDK 并设置 `ANDROID_HOME` 后直接打包 APK。
 
 ---
 
