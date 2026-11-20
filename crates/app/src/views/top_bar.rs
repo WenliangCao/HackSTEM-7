@@ -283,22 +283,22 @@ fn CustomCoordinates() -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(coordinate_field(
-            "Site Name",
+            "site_field_name",
             "custom-site-name-input",
             site_name,
         ))
         .child(coordinate_field(
-            "Latitude",
+            "site_field_lat",
             "custom-site-lat-input",
             latitude,
         ))
         .child(coordinate_field(
-            "Longitude",
+            "site_field_lon",
             "custom-site-lon-input",
             longitude,
         ))
         .child(coordinate_field(
-            "Timezone",
+            "site_field_timezone",
             "custom-site-timezone-input",
             timezone,
         ))
@@ -346,12 +346,16 @@ fn CustomCoordinates() -> impl IntoElement {
 }
 
 fn coordinate_field(
-    label: &'static str,
+    key: &'static str,
     id: &'static str,
     value: Signal<String>,
 ) -> impl IntoElement {
     view()
         .gap_1()
-        .child(section_title(label))
-        .child(styled_input(label, value).test_id(id).label(label))
+        .child(section_title(move || t!(key)))
+        .child(
+            styled_input(move || t!(key), value)
+                .test_id(id)
+                .label(move || t!(key)),
+        )
 }

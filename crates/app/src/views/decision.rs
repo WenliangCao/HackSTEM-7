@@ -9,7 +9,7 @@ use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, ai_protocol_display_name, app_store};
-use crate::ui::controls::{empty_state, grouped_card, list_divider, sheet_grabber};
+use crate::ui::controls::{empty_state, grouped_card, list_divider, section_title, sheet_grabber};
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
 use crate::ui::motion::{BASE_MS, FAST_MS, enter_fade_up};
 use crate::ui::theme::{
@@ -1047,7 +1047,9 @@ pub fn task_picker_sheet() -> impl IntoElement {
                     "task-sheet-close-btn",
                 )))
             .child(scroll().flex_1().min_h(px(0.0)).child(view().p_4().gap_4()
-                .child(grouped_card(16.0).child(each(move || {
+                .child(view().gap_2()
+                    .child(section_title(move || t!("task_section_header")).px_1())
+                    .child(grouped_card(16.0).child(each(move || {
                     let role = store.role.get();
                     role.default_tasks().iter().copied()
                         .chain(TaskId::ALL.into_iter().filter(|task| task.primary_role() != role))
@@ -1067,7 +1069,7 @@ pub fn task_picker_sheet() -> impl IntoElement {
                                 }, |hours| format!("≥ {hours} h")))
                                     .text_size(px(13.0)).tabular_nums().text_color(|| theme().muted_foreground)))
                             .child(picker_check(selected)))
-                })))
+                }))))
                 .child(planned_period_choices(store)))))
 }
 
@@ -1109,11 +1111,7 @@ fn planned_period_choices(store: AppStore) -> impl IntoElement {
     view()
         .gap_2()
         .child(
-            text(move || t!("planned_period"))
-                .px_1()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().foreground),
+            section_title(move || t!("planned_period").to_uppercase()).px_1(),
         )
         .child(
             grouped_card(16.0).children(choices.into_iter().enumerate().map(

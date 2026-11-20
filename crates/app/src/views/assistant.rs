@@ -1,11 +1,11 @@
 use hackstem_core::{Action, LocaleCode, TaskId, WhatIfIntentKind};
 use hackstem_providers::AiProtocolKind;
-use nsh_base::theme;
+use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{ChatMessage, ai_protocol_display_name, app_store};
-use crate::ui::controls::{ButtonVariant, app_button, chip_button, empty_state, styled_input};
-use crate::ui::motion::enter_fade_up;
+use crate::ui::controls::{chip_button, empty_state, styled_input};
+use crate::ui::motion::{FAST_MS, PRESS_SCALE, enter_fade_up};
 use crate::ui::theme::{action_tone, brand_tone, text_subtle};
 
 pub fn assistant_view() -> impl IntoElement {
@@ -49,10 +49,7 @@ pub fn assistant_view() -> impl IntoElement {
             text(move || {
                 let locale = store.locale.get();
                 let task = store.task_id.get();
-                let task_name = match locale {
-                    LocaleCode::En => store.task_spec(task).name,
-                    LocaleCode::De | LocaleCode::Es => translated_task(task, locale).to_owned(),
-                };
+                let task_name = short_task_label(task, locale);
                 let source = store.ai_config.with(|config| {
                     if store.offline_mode.get() || config.protocol == AiProtocolKind::Offline {
                         ai_protocol_display_name(AiProtocolKind::Offline, locale).to_owned()
@@ -65,6 +62,7 @@ pub fn assistant_view() -> impl IntoElement {
                 format!("{} · {task_name} · {source}", store.current_site().name)
             })
             .test_id("assistant-context-caption")
+            .truncate()
             .text_size(px(13.0))
             .text_color(move || theme().muted_foreground),
         )
@@ -134,12 +132,49 @@ pub fn assistant_view() -> impl IntoElement {
                         .on_submit(move |_: &str| submit()),
                 )
                 .child(
-                    app_button(move || t!("assistant_send"), ButtonVariant::Primary, submit)
-                        .test_id("assistant-send-btn")
-                        .accessibility_label(move || Some(t!("assistant_send").into()))
-                        .disabled(move || {
+                    {
+                        let send_disabled = move || {
                             store.loading_ai.get() || draft.with(|text| text.trim().is_empty())
-                        }),
+                        };
+                        button()
+                            .test_id("assistant-send-btn")
+                            .accessibility_label(move || Some(t!("assistant_send").into()))
+                            .disabled(send_disabled)
+                            .min_h(px(44.0))
+                            .px_4()
+                            .py_2()
+                            .items_center()
+                            .justify_center()
+                            .rounded(move || theme().radius)
+                            .bg(move || {
+                                if send_disabled() {
+                                    theme().muted
+                                } else {
+                                    theme().primary
+                                }
+                            })
+                            .transition_colors()
+                            .duration(FAST_MS)
+                            .hover(|style| style.opacity(0.92))
+                            .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
+                            .when(reduce_motion(), |el| el.active(|s| s.opacity(0.8)))
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
+                            .on_press(submit)
+                            .child(
+                                text(move || t!("assistant_send"))
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || {
+                                        if send_disabled() {
+                                            text_subtle()
+                                        } else {
+                                            theme().primary_foreground
+                                        }
+                                    }),
+                            )
+                    },
                 ),
         )
 }
@@ -235,19 +270,14 @@ fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
         )
 }
 
-fn translated_task(task: TaskId, locale: LocaleCode) -> &'static str {
+fn short_task_label(task: TaskId, locale: LocaleCode) -> &'static str {
     let (german, spanish) = match task {
-        TaskId::SiteAccess => ("Standortzugang", "Acceso al emplazamiento"),
+        TaskId::SiteAccess => ("Standortzugang", "Acceso al sitio"),
         TaskId::MajorCorrectiveMaintenance => ("Große Instandsetzung", "Mantenimiento mayor"),
         TaskId::CraneOperation => ("Kranbetrieb", "Operación de grúa"),
         TaskId::BladeReplacement => ("Rotorblattaustausch", "Sustitución de pala"),
-        TaskId::BladeDelaminationRepair => {
-            ("Rotorblattreparatur", "Reparación de delaminación de pala")
-        }
-        TaskId::TowerNacelleInspection => (
-            "Turm- und Gondelinspektion",
-            "Inspección de torre y góndola",
-        ),
+        TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
+        TaskId::TowerNacelleInspection => ("Turminspektion", "Inspección de torre"),
     };
     match locale {
         LocaleCode::De => german,
@@ -284,9 +314,7 @@ mod tests {
         app.first_render()?;
         app.press("id:nav-tab-assistant")?;
         app.wait_for("id:assistant-context-caption")?;
-        app.wait_for(
-            "Hardegsen Wind Farm · Reparación de delaminación de pala · Asesor sin conexión",
-        )?;
+        app.wait_for("Hardegsen Wind Farm · Reparación de pala · Asesor sin conexión")?;
         app.wait_for("Elige una pregunta abajo o consulta sobre tu tarea actual.")?;
 
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
