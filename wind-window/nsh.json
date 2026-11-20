@@ -1,0 +1,10 @@
+{
+  "name": "wind-window",
+  "id": "com.example.windwindow",
+  "version": "1.0.0",
+  "build": 1,
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": ".",
+  "root": "App"
+}
