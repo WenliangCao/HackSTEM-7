@@ -278,6 +278,12 @@ HackSTEM-7/
 
 以下全部为本仓库在 Apple M5（16 GB RAM）上于 2026-11-20 实测得到的数据：
 
+- **iOS 真机（iPhone 15 Pro，v2 UI，`main` fb855e4，Apple Development 签名）**——Pitch 首选数据：
+  - `.ipa` 体积 **10.7 MB**（解压后 `.app` 29 MB）。
+  - 冷启动：`xcrun devicectl device process launch --terminate-existing` 3 次 **520 / 470 / 474 ms**（含 USB 往返开销，App 自身启动更短）。
+  - 内存：Instruments Activity Monitor `memory-physical-footprint` **16–17 MiB**（判定页前台稳态；含共享库的 Real Memory 为 55 MiB，不作对外口径）。
+- **远程验收（`scripts/verify.sh`，v2 UI，963da3c）**：iOS 模拟器（Devin，iPhone 18 Pro / iOS 27.0）启动 441 ms、`footprint` 21 MB；Android 15 arm64（Oracle redroid）启动 318 ms、TOTAL PSS 164 MB、单 ABI APK 44 MB。
+
 - **iOS（iPhone 18 Pro，iOS 27.2 Simulator，最低支持 iOS 15.0+）**：
   - `.app` 体积：未压缩 **28 MB**，ZIP 压缩后（近似 `.ipa` 分发体积）**9.7 MB**（链接 `UserNotifications.framework`，无 QuickJS / 无 WebView）。
   - 冷启动耗时：`xcrun simctl launch` 3 次均值 **244.0 ms**（228.6 / 244.4 / 259.0 ms）。
