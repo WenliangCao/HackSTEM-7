@@ -455,7 +455,7 @@ fn fixture_requires_no_http_and_preserves_the_calm_window_and_lightning_spike() 
         fixture.hours.len(),
         embedded["hours"].as_array().expect("hours").len()
     );
-    assert_eq!(fixture.hours.len(), 36);
+    assert_eq!(fixture.hours.len(), 162);
     for hour in &fixture.hours[2..6] {
         assert!((8..=11).contains(&hour.local_time.hour()));
         assert!(hour.wind_speed_ms < 8.5);

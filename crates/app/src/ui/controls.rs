@@ -2,7 +2,10 @@ use nsh_base::{ButtonElement, Input, SwitchElement, button, input, switch, theme
 use nsh_core::prelude::*;
 
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
-use crate::ui::theme::{SemanticTone, grabber_color, switch_thumb, switch_track_off};
+use crate::ui::theme::{
+    SemanticTone, grabber_color, primary_button_bg, primary_button_fg, switch_thumb,
+    switch_track_off,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -18,13 +21,13 @@ pub fn app_button(
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let bg = move || match variant {
-        ButtonVariant::Primary => theme().primary,
+        ButtonVariant::Primary => primary_button_bg(),
         ButtonVariant::Secondary => theme().secondary,
         ButtonVariant::Ghost => theme().muted,
         ButtonVariant::Danger => theme().destructive,
     };
     let fg = move || match variant {
-        ButtonVariant::Primary => theme().primary_foreground,
+        ButtonVariant::Primary => primary_button_fg(),
         ButtonVariant::Secondary => theme().secondary_foreground,
         ButtonVariant::Ghost => theme().foreground,
         ButtonVariant::Danger => theme()
@@ -69,7 +72,7 @@ pub fn chip_button(
         .rounded_full()
         .bg(move || {
             if is_selected() {
-                theme().primary
+                primary_button_bg()
             } else {
                 theme().card
             }
@@ -85,7 +88,7 @@ pub fn chip_button(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     if is_selected() {
-                        theme().primary_foreground
+                        primary_button_fg()
                     } else {
                         theme().foreground
                     }

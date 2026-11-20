@@ -53,7 +53,7 @@ write_metrics() { # write_metrics <device> <os> <artifact_bytes> <cold_start_ms>
   "build_seconds": $BUILD_SECONDS,
   "artifact_bytes": $3,
   "launch_ms": $4,
-  "memory_mb": $5,
+  "memory_footprint_mb": $5,
   "screenshots": "$(cd "$OUT" && ls ./*.png | tr '\n' ' ')"
 }
 EOF
@@ -90,7 +90,13 @@ verify_ios() {
       if [ "$appearance$shot" = lightdecision ]; then cold=$(( $(now_ms) - start )); fi
       sleep "$SETTLE"
       xcrun simctl io "$udid" screenshot "$OUT/$appearance-$shot.png" >/dev/null 2>&1
-      if [ "$appearance$shot" = lightdecision ]; then mem=$(( $(ps -o rss= -p "$pid" | tr -d ' ') / 1024 )); fi
+      if [ "$appearance$shot" = lightdecision ]; then
+        mem=$(footprint -f bytes --noCategories -p "$pid" 2>/dev/null | awk '
+          /phys_footprint:/ { print int(($2 + 524288) / 1048576); found=1; exit }
+          /Footprint:/ { for (i=1; i<=NF; i++) if ($i == "Footprint:") { print int(($(i+1) + 524288) / 1048576); found=1; exit } }
+          END { if (!found) print 0 }
+        ')
+      fi
     done
   done
   local os; os=$(xcrun simctl list devices | grep -F "$udid" -B200 | grep -E '^-- iOS' | tail -1 | tr -d '-' | xargs)

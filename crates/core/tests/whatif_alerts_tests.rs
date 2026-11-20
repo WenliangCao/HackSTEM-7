@@ -1,18 +1,20 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime};
-use hackstem_core::alerts::{due_pre_armed_alerts, generate_alert_timeline};
+use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
+use hackstem_core::alerts::{
+    due_pre_armed_alerts, generate_alert_timeline, merge_alerts_by_timestamp,
+};
 use hackstem_core::config::{load_embedded_sites_config, load_embedded_tasks_config};
 use hackstem_core::intent::{IntentError, parse_and_validate_intent};
 use hackstem_core::offline_advisor::{explain_assessment, explain_what_if};
-use hackstem_core::sms::{SMS_MAX_CHARS, format_sms_alert};
-use hackstem_core::what_if::solve_with;
+use hackstem_core::sms::{SMS_MAX_CHARS, format_merged_alerts_sms, format_sms_alert};
+use hackstem_core::what_if::{solve, solve_with};
 use hackstem_core::{
     Action, AdvisorOutput, AlertChannel, AlertSeverity, AssessmentReport, CautionReason,
     EvalOptions, ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind, MetricStatus,
     ParsedIntent, PlannedPeriod, RiskLevel, Role, Site, TaskId, TaskSpec, TasksConfig, TimeWindow,
-    WhatIfIntentKind, WhatIfResult,
+    WhatIfIntentKind, WhatIfResult, WorkingHours,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -607,20 +609,185 @@ fn lightning_spikes_alert_even_during_existing_unsuitable_run() {
         evaluated_hour(13, false, 5.0),
     ];
     let timeline = generate_alert_timeline(&report);
-    assert_eq!(timeline.len(), 4);
+    assert_eq!(timeline.len(), 3);
     assert_eq!(
         timeline
             .iter()
             .map(|alert| alert.trigger_at)
             .collect::<Vec<_>>(),
-        [at(8), at(8), at(10), at(12)]
+        [at(8), at(10), at(12)]
     );
     assert!(
-        timeline[1]
+        timeline[0]
             .hazards
             .contains(&MetricKind::LightningProbabilityPct)
     );
-    assert_ne!(timeline[0].id, timeline[1].id);
+    assert!(timeline[0].hazards.contains(&MetricKind::WindGustMs));
+}
+
+#[test]
+fn same_timestamp_alerts_merge_keeping_most_severe_headline_and_all_causes() {
+    let ts = at(13) + Duration::minutes(45);
+    let ts_epoch = epoch(ts);
+    let warning = hackstem_core::ScheduledAlert {
+        id: "warn".into(),
+        trigger_at: ts,
+        trigger_epoch_ms: ts_epoch,
+        role: Role::SiteTechnician,
+        task: TaskId::BladeDelaminationRepair,
+        site_id: "hardegsen".into(),
+        severity: AlertSeverity::Warning,
+        channel: AlertChannel::InApp,
+        headline: "Wind approaching warning level".into(),
+        detail: "Wind reaches 9.4 m/s.".into(),
+        hazards: vec![MetricKind::WindSpeedMs],
+        based_on_cache_age_hours: 0.0,
+    };
+    let gusts = hackstem_core::ScheduledAlert {
+        id: "gusts".into(),
+        trigger_at: ts,
+        trigger_epoch_ms: ts_epoch,
+        role: Role::SiteTechnician,
+        task: TaskId::BladeDelaminationRepair,
+        site_id: "hardegsen".into(),
+        severity: AlertSeverity::Critical,
+        channel: AlertChannel::PreArmedOffline,
+        headline: "Stop work — gusts over limit".into(),
+        detail: "Gusts reach 14.8 m/s at 14:00.".into(),
+        hazards: vec![MetricKind::WindGustMs],
+        based_on_cache_age_hours: 0.0,
+    };
+    let lightning = hackstem_core::ScheduledAlert {
+        id: "lightning".into(),
+        trigger_at: ts,
+        trigger_epoch_ms: ts_epoch,
+        role: Role::SiteTechnician,
+        task: TaskId::BladeDelaminationRepair,
+        site_id: "hardegsen".into(),
+        severity: AlertSeverity::Critical,
+        channel: AlertChannel::PreArmedOffline,
+        headline: "Stop work — lightning risk".into(),
+        detail: "Thunderstorm likely from 14:00.".into(),
+        hazards: vec![MetricKind::LightningProbabilityPct],
+        based_on_cache_age_hours: 0.0,
+    };
+
+    let merged = merge_alerts_by_timestamp(vec![warning, gusts, lightning]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].severity, AlertSeverity::Critical);
+    assert_eq!(merged[0].channel, AlertChannel::PreArmedOffline);
+    assert_eq!(merged[0].headline, "Stop work — lightning risk");
+    assert!(merged[0].detail.contains("Thunderstorm likely from 14:00."));
+    assert!(merged[0].detail.contains("Gusts reach 14.8 m/s at 14:00."));
+    assert!(merged[0].detail.contains("Wind reaches 9.4 m/s."));
+    assert_eq!(
+        merged[0].hazards,
+        vec![
+            MetricKind::LightningProbabilityPct,
+            MetricKind::WindGustMs,
+            MetricKind::WindSpeedMs,
+        ]
+    );
+
+    let mut rep = report(Action::Go, RiskLevel::Caution);
+    rep.primary_hazards = vec![MetricKind::WindSpeedMs];
+    let sms = format_merged_alerts_sms(&rep, &merged);
+    assert!(sms.chars().count() <= SMS_MAX_CHARS);
+    assert!(sms.contains("Risk: Lightning,Gusts+1"));
+}
+
+#[test]
+fn what_if_respects_working_hours_across_reschedule_earliest_and_chain() {
+    let start = NaiveDate::from_ymd_opt(2026, 12, 3)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    let hours: Vec<_> = (0..48)
+        .map(|offset| {
+            let local_time = start + Duration::hours(offset);
+            let day1_daytime = (6..20).contains(&offset);
+            hackstem_core::HourlyWeather {
+                local_time,
+                epoch_ms: epoch(local_time),
+                wind_speed_ms: if day1_daytime { 16.0 } else { 5.0 },
+                wind_gust_ms: if day1_daytime { 20.0 } else { 7.0 },
+                lightning_probability_pct: 0.0,
+                lightning_is_estimated: false,
+                precipitation_mm_h: 0.0,
+                temperature_2m_c: 10.0,
+                relative_humidity_pct: 70.0,
+                visibility_m: Some(12000.0),
+                snowfall_cm_h: Some(0.0),
+                weather_code: Some(0),
+                cape_j_kg: Some(0.0),
+                lpi_j_kg: Some(0.0),
+            }
+        })
+        .collect();
+    let forecast = ForecastSeries {
+        site: load_embedded_sites_config()
+            .unwrap()
+            .find("hardegsen")
+            .unwrap()
+            .clone(),
+        source: "test".into(),
+        fetched_at_epoch_ms: epoch(start),
+        hours,
+    };
+    let mut tasks = load_embedded_tasks_config().unwrap();
+    tasks
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == TaskId::TowerNacelleInspection)
+        .unwrap()
+        .working_hours = Some(WorkingHours::new(10, 16));
+    let planned = PlannedPeriod {
+        start: start + Duration::hours(8),
+        end: start + Duration::hours(16),
+    };
+    let options = EvalOptions::new(epoch(start));
+
+    let earliest = solve(
+        &ParsedIntent {
+            intent: WhatIfIntentKind::EarliestWindow,
+            task: TaskId::BladeDelaminationRepair,
+            site: "hardegsen".into(),
+            target_day: None,
+            second_task: None,
+        },
+        &forecast,
+        Role::SiteManager,
+        &tasks,
+        planned,
+        options,
+    )
+    .expect("earliest solve");
+    let first_win = &earliest.primary_report.all_windows_in_horizon[0];
+    assert_eq!(first_win.start.hour(), 6);
+    assert_eq!(
+        first_win.start.date(),
+        NaiveDate::from_ymd_opt(2026, 12, 4).unwrap()
+    );
+    assert_eq!(first_win.end.hour(), 20);
+
+    let chained = solve(
+        &ParsedIntent {
+            intent: WhatIfIntentKind::ChainTasks,
+            task: TaskId::BladeDelaminationRepair,
+            site: "hardegsen".into(),
+            target_day: Some(NaiveDate::from_ymd_opt(2026, 12, 4).unwrap()),
+            second_task: Some(TaskId::TowerNacelleInspection),
+        },
+        &forecast,
+        Role::SiteManager,
+        &tasks,
+        planned,
+        options,
+    )
+    .expect("chain solve");
+    let (primary_win, secondary_win) = chained.chained_windows.expect("chained pair");
+    assert!(primary_win.start.hour() >= 6 && primary_win.end.hour() <= 20);
+    assert!(secondary_win.start.hour() >= 10 && secondary_win.end.hour() <= 16);
 }
 
 #[test]

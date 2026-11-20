@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::Duration;
 
@@ -104,7 +104,89 @@ pub fn generate_alert_timeline(report: &AssessmentReport) -> Vec<ScheduledAlert>
     timeline.sort_by(|left, right| {
         (left.trigger_epoch_ms, &left.id).cmp(&(right.trigger_epoch_ms, &right.id))
     });
-    timeline
+    merge_alerts_by_timestamp(timeline)
+}
+
+/// Merge alerts that share the same trigger timestamp: keep the most severe alert's
+/// severity and headline, combine all distinct details, union hazards, and retain
+/// `PreArmedOffline` if any merged alert is pre-armed.
+pub fn merge_alerts_by_timestamp(alerts: Vec<ScheduledAlert>) -> Vec<ScheduledAlert> {
+    let mut grouped: BTreeMap<i64, Vec<ScheduledAlert>> = BTreeMap::new();
+    for alert in alerts {
+        grouped
+            .entry(alert.trigger_epoch_ms)
+            .or_default()
+            .push(alert);
+    }
+
+    let mut merged = Vec::with_capacity(grouped.len());
+    for (_, mut bucket) in grouped {
+        if bucket.len() == 1 {
+            merged.push(bucket.remove(0));
+            continue;
+        }
+        bucket.sort_by(|left, right| {
+            alert_priority_key(right)
+                .cmp(&alert_priority_key(left))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let mut primary = bucket[0].clone();
+        let mut details = Vec::new();
+        let mut hazards = Vec::new();
+        let mut any_pre_armed = false;
+
+        for item in &bucket {
+            if item.channel == AlertChannel::PreArmedOffline {
+                any_pre_armed = true;
+            }
+            let detail = item.detail.trim();
+            if !detail.is_empty() && !details.iter().any(|existing| existing == detail) {
+                details.push(detail.to_owned());
+            }
+            for hazard in &item.hazards {
+                if !hazards.contains(hazard) {
+                    hazards.push(*hazard);
+                }
+            }
+        }
+        hazards.sort_by_key(|metric| std::cmp::Reverse(hazard_severity_rank(*metric)));
+        if any_pre_armed {
+            primary.channel = AlertChannel::PreArmedOffline;
+        }
+        primary.detail = details.join(" ");
+        primary.hazards = hazards;
+        merged.push(primary);
+    }
+    merged
+}
+
+fn alert_priority_key(alert: &ScheduledAlert) -> (AlertSeverity, u8, u8) {
+    let max_hazard = alert
+        .hazards
+        .iter()
+        .map(|metric| hazard_severity_rank(*metric))
+        .max()
+        .unwrap_or(0);
+    let channel_rank = match alert.channel {
+        AlertChannel::PreArmedOffline => 2,
+        AlertChannel::SiteAlertServiceSms => 1,
+        AlertChannel::InApp => 0,
+    };
+    (alert.severity, max_hazard, channel_rank)
+}
+
+pub(crate) const fn hazard_severity_rank(metric: MetricKind) -> u8 {
+    match metric {
+        MetricKind::LightningProbabilityPct => 9,
+        MetricKind::WindGustMs => 8,
+        MetricKind::WindSpeedMs => 7,
+        MetricKind::SnowfallCmH => 6,
+        MetricKind::PrecipitationMmH => 5,
+        MetricKind::VisibilityMinM => 4,
+        MetricKind::TemperatureMinC => 3,
+        MetricKind::TemperatureMaxC => 2,
+        MetricKind::RelativeHumidityPct => 1,
+    }
 }
 
 fn alert_id(report: &AssessmentReport, kind: &str, epoch_ms: i64) -> String {

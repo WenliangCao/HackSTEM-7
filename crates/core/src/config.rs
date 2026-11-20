@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::model::{LocaleCode, Site, TaskId, TaskSpec};
+use crate::model::{LocaleCode, Site, TaskId, TaskSpec, WorkingHours};
 
 pub const EMBEDDED_APP_TOML: &str = include_str!("../../../config/app.toml");
 pub const EMBEDDED_SITES_TOML: &str = include_str!("../../../config/sites.toml");
@@ -32,6 +32,8 @@ pub struct AppConfig {
     pub default_locale: LocaleCode,
     pub stale_after_hours: f64,
     pub post_window_buffer_hours: usize,
+    #[serde(default)]
+    pub working_hours: WorkingHours,
     pub ai: AiDefaultConfig,
 }
 
@@ -116,6 +118,11 @@ pub fn parse_app_config(src: &str) -> Result<AppConfig, ConfigError> {
             "stale_after_hours must be positive".into(),
         ));
     }
+    if !config.working_hours.is_valid() {
+        return Err(ConfigError::Validation(
+            "working_hours must satisfy 0 <= start_hour < end_hour <= 24".into(),
+        ));
+    }
     Ok(config)
 }
 
@@ -139,6 +146,16 @@ pub fn parse_tasks_config(src: &str) -> Result<TasksConfig, ConfigError> {
     let config: TasksConfig = toml::from_str(src)?;
     if config.tasks.is_empty() {
         return Err(ConfigError::Validation("tasks must not be empty".into()));
+    }
+    for task in &config.tasks {
+        if let Some(hours) = task.working_hours
+            && !hours.is_valid()
+        {
+            return Err(ConfigError::Validation(format!(
+                "task {} working_hours must satisfy 0 <= start_hour < end_hour <= 24",
+                task.id.slug()
+            )));
+        }
     }
     Ok(config)
 }
@@ -166,6 +183,7 @@ mod tests {
     fn embedded_configs_parse_cleanly() {
         let app = load_embedded_app_config().expect("app.toml");
         assert_eq!(app.default_site_id, "hardegsen");
+        assert_eq!(app.working_hours, WorkingHours::DEFAULT);
 
         let sites = load_embedded_sites_config().expect("sites.toml");
         assert!(sites.find("hardegsen").is_some());

@@ -6,7 +6,7 @@ use crate::cache::compute_cache_status;
 use crate::model::{
     Action, AssessmentReport, CautionReason, EvalOptions, FactorReading, ForecastSeries,
     HourEvaluation, HourlyWeather, MetricCheck, MetricKind, MetricStatus, PlannedPeriod, RiskLevel,
-    Role, TaskSpec, TimeWindow,
+    Role, TaskSpec, TimeWindow, WorkingHours,
 };
 
 const METRIC_ORDER: [MetricKind; 9] = [
@@ -94,13 +94,36 @@ pub fn evaluate_hour(hour: &HourlyWeather, task: &TaskSpec) -> HourEvaluation {
     }
 }
 
+/// Resolve the operating hours enforced for `task` under `options`.
+pub const fn effective_working_hours(
+    task: &TaskSpec,
+    options: EvalOptions,
+) -> Option<WorkingHours> {
+    match task.working_hours {
+        Some(hours) => Some(hours),
+        None => options.default_working_hours,
+    }
+}
+
 /// Find all maximal contiguous suitable windows of length >= `min_hours`.
 pub fn find_windows(hours: &[HourEvaluation], min_hours: usize) -> Vec<TimeWindow> {
+    find_windows_within(hours, min_hours, None)
+}
+
+/// Find all maximal contiguous suitable windows of length >= `min_hours`,
+/// optionally restricted to `working_hours` (never crossing shift boundaries).
+pub fn find_windows_within(
+    hours: &[HourEvaluation],
+    min_hours: usize,
+    working_hours: Option<WorkingHours>,
+) -> Vec<TimeWindow> {
     let mut windows = Vec::new();
     let mut start = 0;
 
     while start < hours.len() {
-        if !hours[start].suitable {
+        if !hours[start].suitable
+            || working_hours.is_some_and(|wh| !wh.contains_hour(hours[start].local_time))
+        {
             start += 1;
             continue;
         }
@@ -108,7 +131,10 @@ pub fn find_windows(hours: &[HourEvaluation], min_hours: usize) -> Vec<TimeWindo
         let mut end = start + 1;
         while end < hours.len()
             && hours[end].suitable
-            && hours[end].local_time - hours[end - 1].local_time == Duration::hours(1)
+            && match working_hours {
+                Some(wh) => wh.same_shift(hours[end - 1].local_time, hours[end].local_time),
+                None => hours[end].local_time - hours[end - 1].local_time == Duration::hours(1),
+            }
         {
             end += 1;
         }
@@ -172,8 +198,9 @@ pub fn evaluate(
     let required_hours = task
         .min_consecutive_hours
         .unwrap_or_else(|| planned.duration_hours().max(1));
-    let planned_windows = find_windows(&planned_hours, required_hours);
-    let all_windows_in_horizon = find_windows(&hourly, required_hours);
+    let working_hours = effective_working_hours(task, options);
+    let planned_windows = find_windows_within(&planned_hours, required_hours, working_hours);
+    let all_windows_in_horizon = find_windows_within(&hourly, required_hours, working_hours);
 
     let (action, recommended_window) = if let Some(window) = planned_windows
         .iter()
@@ -245,7 +272,11 @@ pub fn evaluate(
         Action::Delay => recommended_window.as_ref().map(|window| window.start),
         Action::NoGo => hourly
             .iter()
-            .filter(|hour| hour.suitable && hour.local_time > planned.start)
+            .filter(|hour| {
+                hour.suitable
+                    && hour.local_time > planned.start
+                    && working_hours.is_none_or(|wh| wh.contains_hour(hour.local_time))
+            })
             .map(|hour| hour.local_time)
             .min(),
     };

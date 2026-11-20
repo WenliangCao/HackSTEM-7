@@ -4,6 +4,10 @@ default_locale = "en"
 stale_after_hours = 6.0
 post_window_buffer_hours = 2
 
+[working_hours]
+start_hour = 6
+end_hour = 20
+
 [ai]
 protocol = "offline"
 base_url = "https://api.openai.com/v1"

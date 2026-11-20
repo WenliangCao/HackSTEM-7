@@ -4,8 +4,8 @@ use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::{
     Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
     LocaleCode, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel, Role, ScheduledAlert,
-    Site, SitesConfig, TaskId, TasksConfig, WhatIfIntentKind, alerts, cache, config, evaluator,
-    intent, offline_advisor, sms, what_if,
+    Site, SitesConfig, TaskId, TasksConfig, WhatIfIntentKind, WorkingHours, alerts, cache, config,
+    evaluator, intent, offline_advisor, sms, what_if,
 };
 use hackstem_providers::ai::prompt::{
     build_assessment_explanation_prompt, build_intent_prompt, build_what_if_explanation_prompt,
@@ -247,6 +247,7 @@ impl AppStore {
             now_epoch_ms: now_ms,
             stale_after_hours: app_config.stale_after_hours,
             post_window_buffer_hours: app_config.post_window_buffer_hours,
+            default_working_hours: Some(app_config.working_hours),
         };
         let task_spec = tasks_config
             .find(initial_task)
@@ -265,7 +266,8 @@ impl AppStore {
         );
         let initial_advice = offline_advisor::explain_assessment(&initial_report, initial_locale);
         let initial_alerts = alerts::generate_alert_timeline(&initial_report);
-        let initial_sms = SharedString::from(sms::format_sms_alert(&initial_report));
+        let initial_sms =
+            SharedString::from(sms::format_merged_alerts_sms(&initial_report, &initial_alerts));
 
         let store = Self {
             active_tab: signal(0),
@@ -351,6 +353,12 @@ impl AppStore {
         self.tasks_config
             .with(|cfg| cfg.find(id).cloned())
             .expect("task exists in embedded config")
+    }
+
+    pub fn effective_working_hours(&self, id: TaskId) -> Option<WorkingHours> {
+        let task = self.task_spec(id);
+        let default_hours = self.app_config.with(|cfg| cfg.working_hours);
+        task.working_hours.or(Some(default_hours))
     }
 
     pub fn select_role(&self, role: Role) {
@@ -528,6 +536,7 @@ impl AppStore {
         let locale = self.locale.get_untracked();
         let stale_after = self.app_config.with(|c| c.stale_after_hours);
         let buffer_hours = self.app_config.with(|c| c.post_window_buffer_hours);
+        let default_working_hours = Some(self.app_config.with(|c| c.working_hours));
 
         let now_ms = reference_now_ms(&forecast);
         let planned = compute_planned_period(&forecast, day_offset, start_hour, duration);
@@ -536,11 +545,12 @@ impl AppStore {
             now_epoch_ms: now_ms,
             stale_after_hours: stale_after,
             post_window_buffer_hours: buffer_hours,
+            default_working_hours,
         };
         let report = evaluator::evaluate(&forecast, role, &spec, planned, eval_opts);
         let c_status = cache::compute_cache_status(&forecast, now_ms, stale_after);
         let timeline = alerts::generate_alert_timeline(&report);
-        let sms_text = SharedString::from(sms::format_sms_alert(&report));
+        let sms_text = SharedString::from(sms::format_merged_alerts_sms(&report, &timeline));
         let offline_advice = offline_advisor::explain_assessment(&report, locale);
 
         let prev_ids = self.scheduled_ios_ids.with(|v| v.clone());
@@ -891,6 +901,7 @@ impl AppStore {
             now_epoch_ms: reference_now_ms(&forecast),
             stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
+            default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
         };
         match what_if::solve(&parsed, &forecast, role, &tasks, planned, eval_opts) {
             Ok(result) => {

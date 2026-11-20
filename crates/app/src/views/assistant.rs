@@ -6,7 +6,9 @@ use nsh_core::prelude::*;
 use crate::state::{ChatMessage, ai_protocol_display_name, app_store};
 use crate::ui::controls::{chip_button, empty_state, styled_input};
 use crate::ui::motion::{FAST_MS, PRESS_SCALE, enter_fade_up};
-use crate::ui::theme::{action_tone, brand_tone, text_subtle};
+use crate::ui::theme::{
+    action_tone, brand_tone, primary_button_bg, primary_button_fg, text_subtle,
+};
 
 pub fn assistant_view() -> impl IntoElement {
     let store = app_store();
@@ -150,7 +152,7 @@ pub fn assistant_view() -> impl IntoElement {
                                 if send_disabled() {
                                     theme().muted
                                 } else {
-                                    theme().primary
+                                    primary_button_bg()
                                 }
                             })
                             .transition_colors()
@@ -170,7 +172,7 @@ pub fn assistant_view() -> impl IntoElement {
                                         if send_disabled() {
                                             text_subtle()
                                         } else {
-                                            theme().primary_foreground
+                                            primary_button_fg()
                                         }
                                     }),
                             )
@@ -199,11 +201,11 @@ fn message_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
                     .py(px(10.0))
                     .rounded(px(18.0))
                     .rounded_br(px(4.0))
-                    .bg(move || theme().primary)
+                    .bg(primary_button_bg)
                     .child(
                         text(move || message.with(|message| message.text.clone()))
                             .text_size(px(15.0))
-                            .text_color(move || theme().primary_foreground)
+                            .text_color(primary_button_fg)
                             .tabular_nums(),
                     )
             })

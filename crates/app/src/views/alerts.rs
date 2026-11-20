@@ -1,4 +1,4 @@
-use std::mem::discriminant;
+use std::collections::BTreeMap;
 
 use chrono::{Duration, NaiveDateTime};
 use hackstem_core::{
@@ -23,11 +23,33 @@ enum AlertKind {
     Lightning,
 }
 
+impl AlertKind {
+    const fn severity_rank(&self) -> u8 {
+        match self {
+            Self::Warning(_) => 0,
+            Self::Descend => 1,
+            Self::Stop(_) => 2,
+            Self::Lightning => 3,
+        }
+    }
+
+    const fn is_critical(&self) -> bool {
+        matches!(self, Self::Stop(_) | Self::Lightning)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct FieldAlert {
     kind: AlertKind,
     at: NaiveDateTime,
     trigger: NaiveDateTime,
+}
+
+#[derive(Clone, PartialEq)]
+struct MergedFieldAlert {
+    trigger: NaiveDateTime,
+    primary: FieldAlert,
+    items: Vec<FieldAlert>,
 }
 
 pub fn alerts_view() -> impl IntoElement {
@@ -69,7 +91,7 @@ pub fn alerts_view() -> impl IntoElement {
                         ))
                         .child(each(
                             timeline,
-                            |alert| discriminant(&alert.kind),
+                            |alert| alert.trigger,
                             move |alert, _| alert_row(store, alert),
                         )),
                 )
@@ -126,9 +148,9 @@ fn alert_caption(label: impl IntoReactive<SharedString>) -> Text {
         .text_color(move || theme().muted_foreground)
 }
 
-fn alert_row(store: AppStore, alert: ReadSignal<FieldAlert>) -> impl IntoElement {
+fn alert_row(store: AppStore, alert: ReadSignal<MergedFieldAlert>) -> impl IntoElement {
     let (icon, tone) = alert.with_untracked(|alert| -> (Icon, fn() -> SemanticTone) {
-        match alert.kind {
+        match alert.primary.kind {
             AlertKind::Warning(_) => (Icon::Bell, caution_tone),
             AlertKind::Descend => (Icon::Timer, caution_tone),
             AlertKind::Stop(_) => (Icon::OctagonAlert, nogo_tone),
@@ -181,13 +203,13 @@ fn alert_row(store: AppStore, alert: ReadSignal<FieldAlert>) -> impl IntoElement
         )
 }
 
-fn sms_card(store: AppStore, timeline: Memo<Vec<FieldAlert>>) -> impl IntoElement {
+fn sms_card(store: AppStore, timeline: Memo<Vec<MergedFieldAlert>>) -> impl IntoElement {
     let preview = computed(move || {
         let locale = store.locale.get();
         timeline.with(|alerts| {
             let critical = alerts
                 .iter()
-                .find(|alert| matches!(alert.kind, AlertKind::Stop(_) | AlertKind::Lightning));
+                .find(|alert| alert.primary.kind.is_critical());
             let trigger = critical
                 .or_else(|| alerts.first())
                 .map(|alert| alert.trigger);
@@ -260,7 +282,7 @@ fn local_forecast_now(forecast: &ForecastSeries) -> Option<NaiveDateTime> {
         )?)
 }
 
-fn upcoming_alerts(report: &AssessmentReport, now: NaiveDateTime) -> Vec<FieldAlert> {
+fn upcoming_alerts(report: &AssessmentReport, now: NaiveDateTime) -> Vec<MergedFieldAlert> {
     let mut alerts = Vec::new();
     let mut push = |kind, at: NaiveDateTime, lead| {
         if at >= now && at.date() == now.date() {
@@ -331,7 +353,75 @@ fn upcoming_alerts(report: &AssessmentReport, now: NaiveDateTime) -> Vec<FieldAl
         push(AlertKind::Lightning, hour.local_time, 15);
     }
     alerts.sort_by_key(|alert| (alert.trigger, alert.at));
-    alerts
+    merge_field_alerts(alerts)
+}
+
+fn merge_field_alerts(alerts: Vec<FieldAlert>) -> Vec<MergedFieldAlert> {
+    let mut grouped: BTreeMap<NaiveDateTime, Vec<FieldAlert>> = BTreeMap::new();
+    for alert in alerts {
+        grouped.entry(alert.trigger).or_default().push(alert);
+    }
+    grouped
+        .into_iter()
+        .map(|(trigger, mut items)| {
+            items.sort_by(|left, right| {
+                right
+                    .kind
+                    .severity_rank()
+                    .cmp(&left.kind.severity_rank())
+                    .then_with(|| left.at.cmp(&right.at))
+            });
+            let primary = items[0].clone();
+            MergedFieldAlert {
+                trigger,
+                primary,
+                items,
+            }
+        })
+        .collect()
+}
+
+impl MergedFieldAlert {
+    fn title(&self, locale: LocaleCode) -> String {
+        self.primary.title(locale)
+    }
+
+    fn description(&self, locale: LocaleCode, role: Role) -> String {
+        if self.items.len() <= 1 {
+            return self.primary.description(locale, role);
+        }
+        let mut causes = Vec::new();
+        for item in &self.items {
+            let cause = item.cause_sentence(locale);
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
+        }
+        let instruction = if self.primary.kind.is_critical() {
+            match role {
+                Role::SiteTechnician => localized(
+                    locale,
+                    "Leave the nacelle.",
+                    "Die Gondel verlassen.",
+                    "Sal de la góndola.",
+                ),
+                Role::SiteManager => localized(
+                    locale,
+                    "Move crews to safety.",
+                    "Teams in Sicherheit bringen.",
+                    "Lleva a los equipos a un lugar seguro.",
+                ),
+            }
+        } else {
+            localized(
+                locale,
+                "Start wrapping up.",
+                "Arbeiten abschließen.",
+                "Empieza a recoger.",
+            )
+        };
+        format!("{} {instruction}", causes.join(" "))
+    }
 }
 
 impl FieldAlert {
@@ -373,8 +463,39 @@ impl FieldAlert {
                 }
             }
             AlertKind::Lightning => {
-                localized(locale, "Lightning risk", "Blitzgefahr", "Riesgo de rayos").to_owned()
+                localized(
+                    locale,
+                    "Stop work — lightning risk",
+                    "Arbeit einstellen — Blitzgefahr",
+                    "Detén el trabajo — riesgo de rayos",
+                )
+                .to_owned()
             }
+        }
+    }
+
+    fn cause_sentence(&self, locale: LocaleCode) -> String {
+        let at = time_label(self.at);
+        match &self.kind {
+            AlertKind::Warning(metric) => {
+                let metric = metric_label(*metric, locale);
+                match locale {
+                    LocaleCode::En => format!("{metric} approaches warning level at {at}."),
+                    LocaleCode::De => format!("{metric} nähert sich um {at} der Warnschwelle."),
+                    LocaleCode::Es => format!("{metric} cerca del aviso a las {at}."),
+                }
+            }
+            AlertKind::Descend => match locale {
+                LocaleCode::En => format!("Safe window ends at {at}."),
+                LocaleCode::De => format!("Das sichere Zeitfenster endet um {at}."),
+                LocaleCode::Es => format!("La ventana segura termina a las {at}."),
+            },
+            AlertKind::Stop(check) => format!("{}.", hazard_description(check, &at, locale)),
+            AlertKind::Lightning => match locale {
+                LocaleCode::En => format!("Thunderstorm likely from {at}."),
+                LocaleCode::De => format!("Ab {at} sind Gewitter wahrscheinlich."),
+                LocaleCode::Es => format!("Tormenta probable desde las {at}."),
+            },
         }
     }
 
@@ -467,7 +588,7 @@ fn measurement(value: f64, locale: LocaleCode) -> String {
 
 fn sms_preview(
     report: &AssessmentReport,
-    critical: Option<&FieldAlert>,
+    critical: Option<&MergedFieldAlert>,
     locale: LocaleCode,
 ) -> String {
     let action = match (report.action, critical) {
@@ -491,26 +612,36 @@ fn sms_preview(
         "Responde OK para confirmar.",
     );
     let body = if let Some(alert) = critical {
-        let at = time_label(alert.at);
+        let at = time_label(alert.primary.at);
         let from = localized(locale, "from", "ab", "desde");
-        let hazard = if let AlertKind::Stop(check) = &alert.kind {
-            let metric = metric_label(check.metric, locale);
-            let metric = if locale == LocaleCode::De {
-                metric.to_owned()
-            } else {
-                metric.to_lowercase()
-            };
-            let actual = measurement(check.actual, locale);
-            let unit = check.metric.unit();
-            let limit = localized(locale, "limit", "Grenze", "límite");
-            format!(
-                "{metric} {actual} {unit} {from} {at} ({limit} {})",
-                measurement(check.limit, locale)
-            )
-        } else {
-            let risk = localized(locale, "lightning risk", "Blitzgefahr", "riesgo de rayos");
-            format!("{risk} {from} {at}")
-        };
+        let mut hazard_parts = Vec::new();
+        for item in &alert.items {
+            match &item.kind {
+                AlertKind::Lightning => {
+                    let risk =
+                        localized(locale, "lightning risk", "Blitzgefahr", "riesgo de rayos");
+                    hazard_parts.push(risk.to_owned());
+                }
+                AlertKind::Stop(check) => {
+                    let metric = metric_label(check.metric, locale);
+                    let metric = if locale == LocaleCode::De {
+                        metric.to_owned()
+                    } else {
+                        metric.to_lowercase()
+                    };
+                    let actual = measurement(check.actual, locale);
+                    let unit = check.metric.unit();
+                    let limit = localized(locale, "limit", "Grenze", "límite");
+                    hazard_parts.push(format!(
+                        "{metric} {actual} {unit} ({limit} {})",
+                        measurement(check.limit, locale)
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let joiner = localized(locale, " & ", " & ", " y ");
+        let hazard = format!("{} {from} {at}", hazard_parts.join(joiner));
         let instruction = match (report.action, &window) {
             (Action::Delay, Some(window)) => format!("{safe} {window}."),
             (Action::Delay, None) => localized(
@@ -520,7 +651,7 @@ fn sms_preview(
                 "Espera la autorización.",
             )
             .to_owned(),
-            _ if alert.kind == AlertKind::Lightning || report.role == Role::SiteManager => {
+            _ if report.role == Role::SiteManager => {
                 localized(locale, "Seek shelter.", "Schutz suchen.", "Busca refugio.").to_owned()
             }
             _ => localized(
@@ -635,25 +766,35 @@ mod tests {
         app.wait_for("id:alerts-offline-ready")?;
         app.wait_for("Wind approaching warning level")?;
         app.wait_for("Safe window ends at 14:00. Start wrapping up.")?;
-        app.wait_for("Gusts reach 14.8 m/s at 14:00. Leave the nacelle.")?;
-        app.wait_for("Thunderstorm likely from 14:00. Stay off the turbine.")?;
+        app.wait_for("Stop work — lightning risk")?;
+        app.wait_for(
+            "Thunderstorm likely from 14:00. Gusts reach 14.8 m/s at 14:00. Leave the nacelle.",
+        )?;
+        assert_eq!(
+            app.screen()
+                .texts()
+                .into_iter()
+                .filter(|t| *t == "13:45")
+                .count(),
+            1
+        );
         app.wait_for("Site Alert Service · 13:45")?;
 
         for (language, prefix, reading) in [
             (
                 None,
                 "STOP WORK Hardegsen",
-                "14.8 m/s from 14:00 (limit 12)",
+                "lightning risk & gusts 14.8 m/s (limit 12) from 14:00",
             ),
             (
                 Some("Deutsch"),
                 "ARBEIT EINSTELLEN Hardegsen",
-                "14,8 m/s ab 14:00 (Grenze 12)",
+                "Blitzgefahr & Böen 14,8 m/s (Grenze 12) ab 14:00",
             ),
             (
                 Some("Español"),
                 "DETÉN EL TRABAJO Hardegsen",
-                "14,8 m/s desde 14:00 (límite 12)",
+                "riesgo de rayos y ráfagas 14,8 m/s (límite 12) desde 14:00",
             ),
         ] {
             if let Some(language) = language {
@@ -671,7 +812,7 @@ mod tests {
         app.press("Other role")?;
         app.wait_for("Sin alertas activas para el plan actual.")?;
         app.press("Deutsch")?;
-        app.wait_for("Blitzgefahr")?;
+        app.wait_for("Arbeit einstellen — Blitzgefahr")?;
         app.press("Clear")?;
         app.wait_for("Keine aktiven Warnungen für den Plan.")?;
         Ok(())

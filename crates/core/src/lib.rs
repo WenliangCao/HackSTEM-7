@@ -18,5 +18,5 @@ pub use model::{
     CautionReason, EvalOptions, FactorReading, ForecastSeries, HourEvaluation, HourlyWeather,
     LocaleCode, MetricCheck, MetricKind, MetricStatus, ParsedIntent, PlannedPeriod, Priority,
     RiskLevel, Role, ScheduledAlert, Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound,
-    TimeWindow, WhatIfIntentKind, WhatIfResult,
+    TimeWindow, WhatIfIntentKind, WhatIfResult, WorkingHours,
 };

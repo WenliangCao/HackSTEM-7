@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Weekday};
 use hackstem_core::{
     ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind, MetricStatus, TaskId,
-    TaskSpec, TimeWindow, evaluator,
+    TaskSpec, TimeWindow, WorkingHours, evaluator,
 };
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
@@ -25,13 +25,15 @@ const BLOCK_GAP: f32 = 6.0;
 pub fn windows_view() -> impl IntoElement {
     let store = app_store();
     let days = computed(move || {
-        let task = store.task_spec(store.task_id.get());
+        let task_id = store.task_id.get();
+        let task = store.task_spec(task_id);
+        let working_hours = store.effective_working_hours(task_id);
         let required = task
             .min_consecutive_hours
             .unwrap_or_else(|| store.planned_duration_hours.get().max(1) as usize);
         store
             .forecast
-            .with(|forecast| day_schedules(forecast, &task, required))
+            .with(|forecast| day_schedules(forecast, &task, required, working_hours))
     });
 
     scroll()
@@ -486,7 +488,12 @@ struct DaySchedule {
     blocks: [Option<MetricStatus>; BLOCK_LABELS.len()],
 }
 
-fn day_schedules(forecast: &ForecastSeries, task: &TaskSpec, required: usize) -> Vec<DaySchedule> {
+fn day_schedules(
+    forecast: &ForecastSeries,
+    task: &TaskSpec,
+    required: usize,
+    working_hours: Option<WorkingHours>,
+) -> Vec<DaySchedule> {
     let Some(first) = forecast.hours.first() else {
         return Vec::new();
     };
@@ -502,7 +509,7 @@ fn day_schedules(forecast: &ForecastSeries, task: &TaskSpec, required: usize) ->
                 .collect::<Vec<_>>();
             let upcoming =
                 hours.partition_point(|hour| hour.epoch_ms < forecast.fetched_at_epoch_ms);
-            let best = evaluator::find_windows(&hours[upcoming..], required)
+            let best = evaluator::find_windows_within(&hours[upcoming..], required, working_hours)
                 .into_iter()
                 .max_by_key(|window| (window.hours, !window.has_warn, Reverse(window.start)));
             DaySchedule {
@@ -782,7 +789,7 @@ mod tests {
         );
         assert!(
             app.screen()
-                .matches("id:best-window-tomorrow >> text:00:00–18:00")?
+                .matches("id:best-window-tomorrow >> text:06:00–20:00")?
         );
         assert!(app.screen().matches("id:hour-08 >> text:Now")?);
         app.press("id:hour-14")?;
@@ -802,13 +809,13 @@ mod tests {
         assert!(app.screen().selected("id:windows-seg-7d")?);
         assert!(
             app.screen()
-                .matches("id:best-window-tomorrow >> text:00:00–18:00")?
+                .matches("id:best-window-tomorrow >> text:06:00–20:00")?
         );
         assert!(app.screen().matches(
             "label:Thu 03 · 08–14 · 00–06 No data · 06–12 Caution · 12–18 No-go · 18–24 Caution"
         )?);
         assert!(app.screen().matches(
-            "label:Fri 04 · 00–18 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 No data"
+            "label:Fri 04 · 06–20 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 Go"
         )?);
         assert!(
             app.screen()

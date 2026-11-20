@@ -1,9 +1,38 @@
-use crate::model::{Action, AssessmentReport, MetricKind, RiskLevel};
+use crate::alerts::{hazard_severity_rank, merge_alerts_by_timestamp};
+use crate::model::{Action, AlertSeverity, AssessmentReport, MetricKind, RiskLevel, ScheduledAlert};
 
 pub const SMS_MAX_CHARS: usize = 160;
 
 /// Format a compact field-safety SMS alert guaranteed to fit within 160 ASCII/UTF-8 characters.
 pub fn format_sms_alert(report: &AssessmentReport) -> String {
+    format_sms_with_hazards(report, &report.primary_hazards)
+}
+
+/// Format a fallback SMS from alerts (merging same-timestamp alerts first) so all
+/// concurrent hazards at the most urgent trigger time are listed within 160 chars.
+pub fn format_merged_alerts_sms(report: &AssessmentReport, alerts: &[ScheduledAlert]) -> String {
+    let merged = merge_alerts_by_timestamp(alerts.to_vec());
+    let chosen = merged
+        .iter()
+        .filter(|alert| alert.severity == AlertSeverity::Critical)
+        .min_by_key(|alert| alert.trigger_epoch_ms)
+        .or_else(|| {
+            merged
+                .iter()
+                .max_by_key(|alert| (alert.severity, std::cmp::Reverse(alert.trigger_epoch_ms)))
+        });
+    let mut hazards = chosen
+        .map(|alert| alert.hazards.clone())
+        .unwrap_or_else(|| report.primary_hazards.clone());
+    if hazards.is_empty() {
+        hazards = report.primary_hazards.clone();
+    }
+    hazards.sort_by_key(|metric| std::cmp::Reverse(hazard_severity_rank(*metric)));
+    hazards.dedup();
+    format_sms_with_hazards(report, &hazards)
+}
+
+fn format_sms_with_hazards(report: &AssessmentReport, hazard_list: &[MetricKind]) -> String {
     let action = match report.action {
         Action::Go => "GO",
         Action::Delay => "DELAY",
@@ -27,15 +56,14 @@ pub fn format_sms_alert(report: &AssessmentReport) -> String {
         ),
         None => "NONE".into(),
     };
-    let mut hazards = report
-        .primary_hazards
+    let mut hazards = hazard_list
         .iter()
         .take(2)
         .map(|metric| hazard_label(*metric))
         .collect::<Vec<_>>()
         .join(",");
-    if report.primary_hazards.len() > 2 {
-        hazards.push_str(&format!("+{}", report.primary_hazards.len() - 2));
+    if hazard_list.len() > 2 {
+        hazards.push_str(&format!("+{}", hazard_list.len() - 2));
     }
     if hazards.is_empty() {
         hazards.push_str("NONE");
