@@ -44,7 +44,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
-          profile: pixel_8
+          profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           script: scripts/verify.sh android
