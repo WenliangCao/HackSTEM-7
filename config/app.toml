@@ -1,0 +1,12 @@
+default_weather_provider = "open_meteo"
+default_site_id = "hardegsen"
+default_locale = "en"
+stale_after_hours = 6.0
+post_window_buffer_hours = 2
+
+[ai]
+protocol = "offline"
+base_url = "https://api.openai.com/v1"
+api_key = ""
+model = "gpt-4o-mini"
+timeout_secs = 20

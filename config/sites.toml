@@ -1,0 +1,20 @@
+[[sites]]
+id = "hardegsen"
+name = "Hardegsen Wind Farm"
+lat = 51.65
+lon = 9.83
+timezone = "Europe/Berlin"
+
+[[sites]]
+id = "north_sea"
+name = "North Sea Offshore"
+lat = 54.45
+lon = 6.60
+timezone = "Europe/Berlin"
+
+[[sites]]
+id = "zaragoza"
+name = "Zaragoza Wind Park"
+lat = 41.65
+lon = -0.88
+timezone = "Europe/Madrid"

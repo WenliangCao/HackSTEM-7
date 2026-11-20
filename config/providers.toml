@@ -1,0 +1,52 @@
+[open_meteo]
+base_url = "https://api.open-meteo.com/v1/forecast"
+wind_speed_unit = "ms"
+icon_d2_model = "icon_d2"
+icon_d2_horizon_hours = 48
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 0.0
+probability_pct = 0.0
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 1.0
+probability_pct = 4.0
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 3.0
+probability_pct = 15.0
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 8.0
+probability_pct = 35.0
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 15.0
+probability_pct = 60.0
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 30.0
+probability_pct = 85.0
+
+[[open_meteo.lpi_breakpoints]]
+lpi_j_kg = 50.0
+probability_pct = 95.0
+
+[my_weather_energy]
+endpoint = ""
+auth_header = "Authorization"
+auth_value = ""
+time_unit = "epoch_ms"
+
+[my_weather_energy.variables]
+wind_speed_ms = ""
+wind_gust_ms = ""
+lightning_probability_pct = ""
+precipitation_mm_h = ""
+temperature_2m_c = ""
+relative_humidity_pct = ""
+visibility_m = ""
+snowfall_cm_h = ""
+
+[my_weather_energy.units]
+wind = "m/s"

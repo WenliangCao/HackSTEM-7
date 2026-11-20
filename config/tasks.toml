@@ -1,0 +1,87 @@
+[[tasks]]
+id = "site_access"
+role = "site_manager"
+priority = "critical"
+name = "Site access and work authorization"
+[tasks.thresholds]
+wind_speed_ms = { limit = 18.0, warn = 15.0 }
+wind_gust_ms = { limit = 22.0, warn = 19.0 }
+lightning_probability_pct = { limit = 5.0, warn = 2.0 }
+precipitation_mm_h = { limit = 5.0, warn = 2.5 }
+temperature_min_c = { limit = -10.0, warn = -8.0 }
+temperature_max_c = { limit = 40.0, warn = 36.0 }
+visibility_min_m = { limit = 500.0, warn = 1000.0 }
+snowfall_cm_h = { limit = 2.0, warn = 1.0 }
+
+[[tasks]]
+id = "major_corrective_maintenance"
+role = "site_manager"
+priority = "high"
+name = "Major corrective maintenance"
+min_consecutive_hours = 5
+[tasks.thresholds]
+wind_speed_ms = { limit = 12.0, warn = 10.5 }
+wind_gust_ms = { limit = 15.0, warn = 13.5 }
+lightning_probability_pct = { limit = 5.0, warn = 2.0 }
+precipitation_mm_h = { limit = 2.0, warn = 1.0 }
+temperature_min_c = { limit = -5.0, warn = -3.0 }
+temperature_max_c = { limit = 38.0, warn = 35.0 }
+snowfall_cm_h = { limit = 0.5, warn = 0.2 }
+
+[[tasks]]
+id = "crane_operation"
+role = "site_manager"
+priority = "medium"
+name = "Crane operation"
+min_consecutive_hours = 4
+[tasks.thresholds]
+wind_speed_ms = { limit = 10.0, warn = 8.5 }
+wind_gust_ms = { limit = 12.0, warn = 10.5 }
+lightning_probability_pct = { limit = 5.0, warn = 2.0 }
+precipitation_mm_h = { limit = 2.0, warn = 1.0 }
+temperature_min_c = { limit = -5.0, warn = -3.0 }
+visibility_min_m = { limit = 1000.0, warn = 1500.0 }
+snowfall_cm_h = { limit = 0.5, warn = 0.2 }
+
+[[tasks]]
+id = "blade_replacement"
+role = "site_technician"
+priority = "critical"
+name = "Blade replacement after severe damage or burnout"
+min_consecutive_hours = 5
+[tasks.thresholds]
+wind_speed_ms = { limit = 8.0, warn = 6.5 }
+wind_gust_ms = { limit = 10.0, warn = 8.5 }
+lightning_probability_pct = { limit = 5.0, warn = 2.0 }
+precipitation_mm_h = { limit = 1.0, warn = 0.5 }
+temperature_min_c = { limit = -5.0, warn = -3.0 }
+visibility_min_m = { limit = 1000.0, warn = 1500.0 }
+snowfall_cm_h = { limit = 0.2, warn = 0.1 }
+
+[[tasks]]
+id = "blade_delamination_repair"
+role = "site_technician"
+priority = "high"
+name = "Blade delamination repair"
+min_consecutive_hours = 3
+[tasks.thresholds]
+wind_speed_ms = { limit = 10.0, warn = 8.5 }
+wind_gust_ms = { limit = 12.0, warn = 10.5 }
+lightning_probability_pct = { limit = 5.0, warn = 2.0 }
+precipitation_mm_h = { limit = 1.0, warn = 0.5 }
+temperature_min_c = { limit = 5.0, warn = 7.0 }
+relative_humidity_pct = { limit = 95.0, warn = 88.0 }
+
+[[tasks]]
+id = "tower_nacelle_inspection"
+role = "site_technician"
+priority = "medium"
+name = "Tower and nacelle inspection or troubleshooting"
+min_consecutive_hours = 2
+[tasks.thresholds]
+wind_speed_ms = { limit = 15.0, warn = 13.5 }
+wind_gust_ms = { limit = 18.0, warn = 16.5 }
+lightning_probability_pct = { limit = 5.0, warn = 2.0 }
+precipitation_mm_h = { limit = 3.0, warn = 1.5 }
+temperature_min_c = { limit = -10.0, warn = -8.0 }
+temperature_max_c = { limit = 40.0, warn = 36.0 }
