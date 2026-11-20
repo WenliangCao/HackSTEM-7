@@ -2,7 +2,7 @@
 
 ## University Hackathon Challenge Brief
 
-> Conversion note: This is a full-text Markdown conversion of [HackSTEM_Proposal_Organized.docx.pdf](HackSTEM_Proposal_Organized.docx.pdf) (10 pages), not a summary. The original English wording and example values are preserved. Repeated page headers, footers, and the printed table of contents have been omitted; line wrapping and PDF spacing artifacts have been normalized. Tables are represented as Markdown tables. The workflow diagram and Python screenshot have been transcribed into readable text and code below.
+> Conversion note: This is a full-text Markdown conversion of [HackSTEM_Proposal_Organized.docx.pdf](https://github.com/WenliangCao/HackSTEM-7/blob/223224e8e47b9c226ee7398edc701d936e608e95/HackSTEM_Proposal_Organized.docx.pdf) (10 pages), not a summary. The original English wording and example values are preserved. Repeated page headers, footers, and the printed table of contents have been omitted; line wrapping and PDF spacing artifacts have been normalized. Tables are represented as Markdown tables. The workflow diagram and Python screenshot have been transcribed into readable text and code below.
 
 Design an AI-powered mobile assistant that turns weather forecasts into practical, role-aware safety decisions.
 
@@ -82,7 +82,7 @@ From weather and lightning data to role-aware safety decisions and alerts.
 1. **Ingest forecast data** (from Omterra).
 2. **Assess risk** (by role and activity).
 3. **Generate AI advice** (recommendation and explanation).
-4. **Deliver to user** (app, notification or fallback).
+4. **Deliver to the user** (app, notification or fallback).
 
 ## 2. Users, roles and planning horizons
 
