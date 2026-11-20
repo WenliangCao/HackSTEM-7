@@ -1,0 +1,57 @@
+name: android-verify
+
+# Manual only: `gh workflow run android-verify.yml --ref <branch>`
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Rust + Android targets
+        run: rustup target add x86_64-linux-android aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "platform-tools"
+
+      - name: Install nsh 0.6.1
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.6.1 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run verify in emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_8
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: scripts/verify.sh android
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-android
+          path: verify/
+          retention-days: 7

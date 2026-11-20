@@ -2,3 +2,4 @@
 .nsh/
 .DS_Store
 *.swp
+/verify/

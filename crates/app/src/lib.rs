@@ -1,5 +1,6 @@
 //! HackSTEM Field Safety Assistant — Pure Rust + NSH 0.6.1 native UI.
 
+pub mod deeplink;
 pub mod ios_notif;
 pub mod net;
 pub mod state;
@@ -28,6 +29,7 @@ fn native(registry: &mut Registry) {
 pub fn App() -> impl IntoElement {
     let store = AppStore::new();
     provide_context(store);
+    deeplink::listen(store);
 
     on_back_press(move || {
         if store.settings_open.get_untracked() {

@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Build the app, run it in a simulator/emulator, and capture screenshots + metrics.
+#
+#   scripts/verify.sh ios|android [--no-build]
+#
+# Output: verify/<short-sha>/<platform>/  (PNG per tab x appearance, metrics.json, build.log)
+# Env:
+#   IOS_DEVICE     simulator name            (default: "iPhone 18 Pro")
+#   ANDROID_AVD    AVD started if no device  (default: hackstem-api35)
+#   SETTLE_SECONDS wait after each launch/navigation (default: 3)
+set -euo pipefail
+
+PLATFORM="${1:-}"
+NO_BUILD="${2:-}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP_DIR="$ROOT/crates/app"
+BUNDLE_ID="org.hackstem.fieldsafety"
+SCHEME="fieldsafety://open"
+TABS="decision windows assistant alerts"
+SETTLE="${SETTLE_SECONDS:-3}"
+
+SHA="$(git -C "$ROOT" rev-parse --short HEAD)"
+if [ -n "$(git -C "$ROOT" status --porcelain -- crates)" ]; then SHA="$SHA-dirty"; fi
+OUT="$ROOT/verify/$SHA/$PLATFORM"
+BUILD_DIR="$ROOT/.nsh/verify-$PLATFORM"
+
+die() { echo "verify: $*" >&2; exit 1; }
+now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+
+[ "$PLATFORM" = ios ] || [ "$PLATFORM" = android ] || die "usage: scripts/verify.sh ios|android [--no-build]"
+command -v nsh >/dev/null || die "nsh not on PATH (curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.6.1 sh)"
+rm -rf "$OUT" && mkdir -p "$OUT" "$BUILD_DIR"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+
+build() { # build <nsh package args...>; records build_seconds
+  if [ "$NO_BUILD" = "--no-build" ]; then BUILD_SECONDS=0; return; fi
+  local start; start=$(date +%s)
+  if ! nsh package "$APP_DIR" -o "$BUILD_DIR" "$@" >"$OUT/build.log" 2>&1; then
+    tail -40 "$OUT/build.log" >&2; die "build failed (full log: $OUT/build.log)"
+  fi
+  BUILD_SECONDS=$(( $(date +%s) - start ))
+}
+
+write_metrics() { # write_metrics <device> <os> <artifact_bytes> <cold_start_ms> <memory_mb>
+  cat >"$OUT/metrics.json" <<EOF
+{
+  "platform": "$PLATFORM",
+  "commit": "$SHA",
+  "device": "$1",
+  "os": "$2",
+  "build_seconds": $BUILD_SECONDS,
+  "artifact_bytes": $3,
+  "launch_ms": $4,
+  "memory_mb": $5,
+  "screenshots": "$(cd "$OUT" && ls ./*.png | tr '\n' ' ')"
+}
+EOF
+  echo "verify: done -> $OUT"; cat "$OUT/metrics.json"
+}
+
+verify_ios() {
+  local name="${IOS_DEVICE:-iPhone 18 Pro}" udid
+  udid=$(xcrun simctl list devices available | grep -m1 -F "    $name (" | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)
+  [ -n "$udid" ] || die "no simulator named '$name' (xcrun simctl list devices available)"
+  xcrun simctl boot "$udid" 2>/dev/null || true
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+
+  build --target ios-simulator
+  local app="$BUILD_DIR/FieldSafety.app"
+  [ -d "$app" ] || die "missing $app"
+  xcrun simctl install "$udid" "$app"
+  local bytes; bytes=$(( $(du -sk "$app" | cut -f1) * 1024 ))
+
+  local cold=0 mem=0 appearance shot start pid
+  for appearance in light dark; do
+    xcrun simctl ui "$udid" appearance "$appearance"
+    for shot in $TABS settings; do
+      local link="$SCHEME?tab=$shot&settings=0"
+      [ "$shot" = settings ] && link="$SCHEME?tab=decision&settings=1"
+      start=$(now_ms)
+      pid=$(SIMCTL_CHILD_FIELDSAFETY_LINK="$link" xcrun simctl launch --terminate-running-process "$udid" "$BUNDLE_ID" | awk '{print $NF}')
+      if [ "$appearance$shot" = lightdecision ]; then cold=$(( $(now_ms) - start )); fi
+      sleep "$SETTLE"
+      xcrun simctl io "$udid" screenshot "$OUT/$appearance-$shot.png" >/dev/null 2>&1
+      if [ "$appearance$shot" = lightdecision ]; then mem=$(( $(ps -o rss= -p "$pid" | tr -d ' ') / 1024 )); fi
+    done
+  done
+  local os; os=$(xcrun simctl list devices | grep -F "$udid" -B200 | grep -E '^-- iOS' | tail -1 | tr -d '-' | xargs)
+  write_metrics "$name" "$os" "$bytes" "$cold" "$mem"
+}
+
+verify_android() {
+  export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+  export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+  command -v adb >/dev/null || die "adb not found (ANDROID_HOME=$ANDROID_HOME)"
+  if ! adb get-state >/dev/null 2>&1; then
+    local avd="${ANDROID_AVD:-hackstem-api35}"
+    echo "verify: starting emulator $avd"
+    nohup emulator -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot-save >/dev/null 2>&1 &
+  fi
+  adb wait-for-device
+  until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+
+  local abi; abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+  build --target android --abi "$abi"
+  local apk="$BUILD_DIR/FieldSafety.apk"
+  [ -f "$apk" ] || die "missing $apk"
+  adb install -r "$apk" >/dev/null
+  local bytes; bytes=$(wc -c <"$apk" | tr -d ' ')
+  local activity; activity=$(adb shell cmd package resolve-activity --brief "$BUNDLE_ID" | tail -1 | tr -d '\r')
+
+  local cold=0 mem=0 appearance tab mode
+  for appearance in light dark; do
+    if [ "$appearance" = dark ]; then mode=yes; else mode=no; fi
+    adb shell cmd uimode night "$mode" >/dev/null
+    adb shell am force-stop "$BUNDLE_ID"
+    local total; total=$(adb shell am start -W -n "$activity" | awk -F': ' '/TotalTime/ {print $2}' | tr -d '\r')
+    if [ "$appearance" = light ]; then cold="${total:-0}"; fi
+    sleep 4
+    for tab in $TABS; do
+      adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=$tab&settings=0' $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+      adb exec-out screencap -p >"$OUT/$appearance-$tab.png"
+    done
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=1' $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb exec-out screencap -p >"$OUT/$appearance-settings.png"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?settings=0' $BUNDLE_ID" >/dev/null
+    if [ "$appearance" = light ]; then
+      mem=$(adb shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
+    fi
+  done
+  local model os
+  model=$(adb shell getprop ro.product.model | tr -d '\r')
+  os="Android $(adb shell getprop ro.build.version.release | tr -d '\r') (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))"
+  write_metrics "$model" "$os" "$bytes" "$cold" "${mem:-0}"
+}
+
+"verify_$PLATFORM"
