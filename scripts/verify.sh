@@ -7,6 +7,8 @@
 # Env:
 #   IOS_DEVICE     simulator name            (default: "iPhone 18 Pro")
 #   ANDROID_AVD    AVD started if no device  (default: hackstem-api35)
+#   ANDROID_REMOTE SSH host running redroid on 127.0.0.1:5555 (e.g. "oracle")
+#   ANDROID_SERIAL adb serial when using ANDROID_REMOTE (default: 127.0.0.1:5555)
 #   SETTLE_SECONDS wait after each launch/navigation (default: 3)
 set -euo pipefail
 
@@ -90,6 +92,10 @@ verify_ios() {
 }
 
 verify_android() {
+  if [ -n "${ANDROID_REMOTE:-}" ]; then
+    verify_android_remote
+    return
+  fi
   export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
   export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
   command -v adb >/dev/null || die "adb not found (ANDROID_HOME=$ANDROID_HOME)"
@@ -132,6 +138,67 @@ verify_android() {
   model=$(adb shell getprop ro.product.model | tr -d '\r')
   os="Android $(adb shell getprop ro.build.version.release | tr -d '\r') (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))"
   write_metrics "$model" "$os" "$bytes" "$cold" "${mem:-0}"
+}
+
+verify_android_remote() {
+  local host="$ANDROID_REMOTE"
+  local serial="${ANDROID_SERIAL:-127.0.0.1:5555}"
+  local remote_dir="/tmp/hackstem-verify-$SHA"
+  local abi
+  abi=$(ssh "$host" "adb connect '$serial' >/dev/null 2>&1 || true; adb -s '$serial' wait-for-device; adb -s '$serial' shell getprop ro.product.cpu.abi | tr -d '\r'")
+  [ -n "$abi" ] || die "remote android device not reachable on $host ($serial)"
+
+  export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+  export PATH="$ANDROID_HOME/platform-tools:$PATH"
+  build --target android --abi "$abi"
+  local apk="$BUILD_DIR/FieldSafety.apk"
+  [ -f "$apk" ] || die "missing $apk"
+  local bytes; bytes=$(wc -c <"$apk" | tr -d ' ')
+
+  ssh "$host" "rm -rf '$remote_dir' && mkdir -p '$remote_dir'"
+  scp -q "$apk" "$host:$remote_dir/FieldSafety.apk"
+
+  local info
+  info=$(ssh "$host" bash -s -- "$serial" "$remote_dir" "$BUNDLE_ID" "$SCHEME" "$SETTLE" "$TABS" <<'REMOTE_EOF'
+set -euo pipefail
+SERIAL="$1"; DIR="$2"; BUNDLE_ID="$3"; SCHEME="$4"; SETTLE="$5"; TABS="$6"
+adb connect "$SERIAL" >/dev/null 2>&1 || true
+adb -s "$SERIAL" wait-for-device
+until [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 2; done
+adb -s "$SERIAL" install -r "$DIR/FieldSafety.apk" >/dev/null
+ACTIVITY=$(adb -s "$SERIAL" shell cmd package resolve-activity --brief "$BUNDLE_ID" | tail -1 | tr -d '\r')
+COLD=0; MEM=0
+for appearance in light dark; do
+  if [ "$appearance" = dark ]; then mode=yes; else mode=no; fi
+  adb -s "$SERIAL" shell cmd uimode night "$mode" >/dev/null
+  adb -s "$SERIAL" shell am force-stop "$BUNDLE_ID"
+  TOTAL=$(adb -s "$SERIAL" shell am start -W -n "$ACTIVITY" | awk -F': ' '/TotalTime/ {print $2}' | tr -d '\r')
+  if [ "$appearance" = light ]; then COLD="${TOTAL:-0}"; fi
+  sleep 4
+  for tab in $TABS; do
+    adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=$tab&settings=0' -p $BUNDLE_ID" >/dev/null
+    sleep "$SETTLE"
+    adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-$tab.png"
+  done
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=1' -p $BUNDLE_ID" >/dev/null
+  sleep "$SETTLE"
+  adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-settings.png"
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?settings=0' -p $BUNDLE_ID" >/dev/null
+  if [ "$appearance" = light ]; then
+    MEM=$(adb -s "$SERIAL" shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
+  fi
+done
+MODEL=$(adb -s "$SERIAL" shell getprop ro.product.model | tr -d '\r')
+OS="Android $(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r') (API $(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r'))"
+printf '%s\t%s\t%s\t%s\n' "${MODEL:-redroid}" "$OS" "${COLD:-0}" "${MEM:-0}"
+REMOTE_EOF
+)
+  scp -q "$host:$remote_dir/"*.png "$OUT/"
+  ssh "$host" "rm -rf '$remote_dir'" >/dev/null 2>&1 || true
+
+  local model os cold mem
+  IFS=$'\t' read -r model os cold mem <<<"$info"
+  write_metrics "$model" "$os" "$bytes" "$cold" "$mem"
 }
 
 "verify_$PLATFORM"

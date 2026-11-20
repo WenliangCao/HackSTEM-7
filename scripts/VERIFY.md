@@ -46,7 +46,15 @@ Reply with the printed metrics.json. If the script fails, push verify/ anyway (b
 
 If the device is not named "iPhone 18 Pro" on Devin's machine, add `IOS_DEVICE="<name>"` before `scripts/verify.sh`.
 
-## Android: GitHub Actions (Codex triggers it itself)
+## Android: Oracle server (redroid ARM64 container, preferred)
+
+The Oracle ARM64 server (`ssh oracle`) runs a native Android 15 (`arm64-v8a`, 1080×2400 @ 420dpi) Docker container (`hackstem-android`, bound to `127.0.0.1:5555`). Local Mac only cross-compiles the APK (no local emulator) and sends it over SSH:
+
+```bash
+ANDROID_REMOTE=oracle scripts/verify.sh android
+```
+
+## Android: GitHub Actions (fallback)
 
 ```bash
 git push origin HEAD
