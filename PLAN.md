@@ -1,0 +1,312 @@
+# HackSTEM Field Safety Assistant — Pure Rust + NSH 架构与实施计划
+
+> **核心命题**：*Can I safely perform this task, at this place, at this time?*
+> **技术栈**：全 Rust（`Cargo Workspace` + `longbridge/nsh` 0.6.1 原生 UI 框架；目标平台 **iOS（主演示）/ Android / macOS（开发迭代）**，不做 Web 端）
+> **目标成熟度**：直冲官方 **Level 4（Resilient / Offline Alerting + AI Decision Support）**
+> **比赛日期**：2026-12-03（1 天冲刺，面向 Siemens Energy 评委团）
+> **核心卖点**：原生 Rust 端侧计算带来的**极高性能、极低资源占用**（无 JS 运行时、无 WebView），配合确定性安全内核 + 多协议 LLM。
+
+---
+
+## 1. 官方需求与评审对齐
+
+### 1.1 两类角色与六个作业场景
+
+| 角色 | 规划视野 | 优先级 | 作业任务 | 最小连续安全窗 | 核心风险约束 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Site Manager** | 未来 7 天 | Critical | Site access and work authorization | 整个计划工作时段 | 雷电、强风、强降水、冰雪、极端温度、低能见度 |
+| **Site Manager** | 未来 7 天 | High | Major corrective maintenance | ≥ 5 h | 吊机失稳、风/阵风、雷电、冷热应激、降水、结冰 |
+| **Site Manager** | 未来 7 天 | Medium | Crane operation | ≥ 4 h | 吊载失稳、阵风敏感、雷电、低能见度、降水、结冰 |
+| **Site Technician** | 未来 24 小时 | Critical | Blade replacement (severe damage/burnout) | ≥ 5 h | 全场最严风速与阵风限制、雷电、降水、结冰、能见度 |
+| **Site Technician** | 未来 24 小时 | High | Blade delamination repair | ≥ 3 h | 高空阵风、雷电、降水、湿度/水分、温度（固化条件） |
+| **Site Technician** | 未来 24 小时 | Medium | Tower and nacelle inspection / troubleshooting | ≥ 2 h | 雷电、进场强风、坠冰、降水、冷热暴露（最宽松） |
+
+### 1.2 输出模型：风险等级与推荐动作分开
+
+官方要求的输出是三件事：**Risk level + Recommended action + Suitable working window**（slides 第 12 页；brief 4.2 节示例为 `Safety status: Caution` + `Perform the task between 08:00 and 12:00`）。两者在 `crates/core` 中是独立字段：
+
+- `Action`：`Go` / `Delay` / `NoGo`，判定规则写死并覆盖单元测试：
+  1. 计划时段内存在满足连续时长的安全窗口 → **Go**（并给出该窗口）；
+  2. 计划时段不行，但规划视野（Technician 24h / Manager 7d）内存在窗口 → **Delay**（给出最早窗口）；
+  3. 整个视野内都没有窗口 → **NoGo**（给出主要阻断因子和预计改善时间，如有）。
+- **变量级警戒带**：`tasks.toml` 中每个变量配置绝对值 `(warn, limit)`，不用统一百分比（百分比在温度、雷电、湿度上会失真）。例如风 8.5 / 10.0 m/s、阵风 10.5 / 12.0 m/s、雷电 2.0 / 5.0 %、降水 0.5 / 1.0 mm/h、温度 7.0 / 5.0 °C、湿度 88 / 95 %。当天官方只给 `limit` 时，按物理量用默认缓冲推出 `warn`：风 −1.5 m/s、温度 +2 °C、雷电取 limit 的 50 %、湿度 −5 个百分点。
+- `RiskLevel`：`Low` / `Caution` / `High`，任务级判定：
+  - **High**：`Action == NoGo`。
+  - **Caution**（满足任一条，原因写入解释）：
+    1. `Action == Delay`，或计划时段只能压缩到其中一个子窗口作业（对齐 brief 4.2 示例：08–12 可作业但 14:00 后雷电升高，状态为 Caution）；
+    2. 推荐窗口内任一变量落入 warn 带；
+    3. 推荐窗口结束后 2 h 内出现超限（撤离缓冲不足）；
+    4. 使用的离线缓存超过新鲜度阈值（默认 6 h，可配置）。
+  - **Low**：计划时段全段达标、无变量进入 warn 带、窗口后 2 h 内无超限、数据新鲜。
+- `Site access` 任务的“连续时长”即整个计划时段长度。
+- 示例阈值以 slides 第 20 页为准：风 < 10 m/s、阵风 < 12 m/s、雷电概率 < 5%、降水 < 1 mm/h、**2 m 温度 > 5 °C**（transcript 误听为 −5）、相对湿度 < 95%。
+
+### 1.3 评委 6 项评分标准与本方案的对应设计
+
+1. **Innovation & Creativity**：确定性安全内核 + LLM 意图解析/解释的 What-if 推演 + 离线预置告警与模拟 SMS 兜底。
+2. **Technical Feasibility**：全 Rust 单代码库，NSH 原生编译到 iOS（UIKit）/ Android（原生 View）/ macOS（AppKit），核心逻辑与 UI 解耦，4 个月可演进为生产 MVP。
+3. **Cost & Scalability**：以性能为卖点——Rust App 不链接 QuickJS、无 WebView，安装包体积、内存、冷启动、整周评估耗时都给出**实测数字**（见第 7 节）；规则与窗口计算全部端侧完成，LLM 只在解释/追问时按需调用。
+4. **User Experience**：Mobile-First，3 秒内看懂结论；弱网缓存与离线降级；EN / DE / ES 三语。
+5. **Safety & Business Impact**：按任务精细化窗口查找减少空等，雷电/阵风硬红线保障人身安全。
+6. **Pitch & Vision**：覆盖 4 项官方交付物（可运行原型、User Journey、技术架构说明、规模化部署方案）。
+
+---
+
+## 2. 比赛当天“缺失项”审查与一键替换策略
+
+所有比赛当天才公布、或我们手上没有的外部依赖，全部通过 **Rust Trait + 编译期嵌入的配置文件** 解耦。
+
+> **配置加载方式**：iOS/Android 运行时没有项目目录可读，`config/*.toml` 通过 `include_str!` 编译进二进制（或作为 NSH asset 打包）。改配置**不改代码**，但需重新 `nsh run`（秒级增量编译）。
+
+| 序号 | 当天才给 / 暂缺项 | 赛前替代方案 | 比赛当天替换方式 |
+| :--- | :--- | :--- | :--- |
+| 1 | **MyWeather&Energy API**：endpoint、鉴权、变量 ID（官方文档只给了 `[API_ENDPOINT]` 占位的 Python 示例） | **Open-Meteo** 逐小时预报 + 内置 **Hardegsen 离线演示 Fixture**（含 14:00 后雷电突增场景）；按 PDF 示例的请求格式预写 `MyWeatherEnergyProvider` 骨架 | 在 `config/providers.toml` 填入 endpoint、鉴权头和变量 ID 映射，切换 `provider = "my_weather_energy"`；若响应结构与预期不同，只改 `my_weather_energy.rs` 的 `parse` |
+| 2 | **6 个任务的官方阈值** | `config/tasks.toml`，以 slides 第 20 页为基准补全 6 个任务的工程默认值 | 改 `config/tasks.toml` 数值 |
+| 3 | **官方风场经纬度与评估时段** | `config/sites.toml` 预置 Hardegsen (`51.65°N, 9.83°E`, `Europe/Berlin`)、北海海上风场、西班牙陆上风场；UI 支持手动输入经纬度 | 更新 `config/sites.toml` 或界面输入 |
+| 4 | **AI 模型与额度**（官方明确不提供） | 4 种云端协议适配器（填 `base_url` / `api_key` / `model`）+ 纯 Rust 离线确定性解释器兜底；演示用我们自己的 Key | 设置页或配置文件填入 |
+| 5 | **告警触达通道**（官方不要求真实电信网关） | 见第 5 节：应用内告警 + 离线预置告警 + 模拟 Site Alert Service（SMS / 广播） | 生产替换为真实推送 / 短信 / 卫星短信网关 |
+| 6 | **多语言文案** | NSH 内置 i18n（rust-i18n 文件格式，`t!` 宏），`crates/app/locales/{en,de,es}.toml` | 补充语种文件即可 |
+
+### 2.1 MyWeather&Energy 已知请求格式（brief 10.4 节 Python 示例）
+
+```text
+POST [API_ENDPOINT]
+Content-Type: application/json
+{
+  "from": <epoch 毫秒>,
+  "to":   <epoch 毫秒>,
+  "coordinates": [{"lat": 52.27, "lon": 8.444}],   // 数组：一次请求可带多个站点
+  "variables": []                                   // 空数组 = 全部变量；当天给出变量 ID
+}
+→ JSON（或 CSV）
+```
+
+据此 `config/providers.toml` 预留：
+
+```toml
+[my_weather_energy]
+endpoint = ""                 # 当天填入
+auth_header = ""              # 如 "Authorization" / "x-api-key"，当天确认
+auth_value = "${MWE_API_KEY}"
+time_unit = "epoch_ms"
+[my_weather_energy.variables] # 统一字段名 -> 官方变量 ID（当天填）
+wind_speed_ms = ""
+wind_gust_ms = ""
+lightning_probability_pct = ""
+precipitation_mm_h = ""
+temperature_2m_c = ""
+relative_humidity_pct = ""
+visibility_m = ""
+[my_weather_energy.units]     # 单位换算系数，避免 km/h 与 m/s 混用
+wind = "m/s"
+```
+
+### 2.2 Open-Meteo 替代源的注意点（已实测 Hardegsen）
+
+- **单位**：Open-Meteo 风速默认是 **km/h**，请求必须带 `wind_speed_unit=ms`，否则与 m/s 阈值比较会全错。
+- **时区**：请求带 `timezone=Europe/Berlin`（取自 `sites.toml`）；core 内部统一用站点本地时间计算窗口与跨午夜。
+- **雷电**：
+  - 优先使用 `models=icon_d2` 的 `lightning_potential`（DWD ICON-D2 雷电潜势指数 LPI，单位 J/kg，覆盖德国，实测可用）。它衡量的是电荷分离潜能，**不是概率**；严格的概率需要集合预报或经观测校准。这里只做保守的启发式分段映射，结果标记 `is_estimated = true`，UI 与 Pitch 明确说明，比赛当天切换到官方的真实雷电概率。分段表放在 `config/providers.toml`，可调：
+
+    | LPI (J/kg) | 估算概率 | 含义 |
+    | :--- | :--- | :--- |
+    | 0 | 0 % | 无对流充电潜能 |
+    | (0, 1) | 1–4 %（线性） | 弱潜能，低于 5 % 红线 |
+    | [1, 3) | 5–15 % | 跨过 5 % 阈值 |
+    | [3, 8) | 15–35 % | 中等雷电风险 |
+    | [8, 15) | 35–60 % | 较强雷暴 |
+    | [15, 30) | 60–85 % | 强对流 |
+    | ≥ 30 | 85–95 %（封顶 95 %） | 极端对流 |
+
+    （分档参考 DWD 业务图常用的 1/3/8/15/30 J/kg 档位，未经我们独立核实，仅作工程默认值。）
+  - ICON-D2 只有约 48 h 视野；Manager 的 7 天视图在 48 h 之后回退到 `weather_code`（WMO 95/96/99 雷暴）+ `cape` 合成估算。
+- 其余变量直接可取：`wind_speed_10m`、`wind_gusts_10m`、`precipitation`、`temperature_2m`、`relative_humidity_2m`、`visibility`、`snowfall`、`weather_code`、`cape`。
+
+---
+
+## 3. 多协议 AI 适配层（填 URL / Key / Model 即通）
+
+```toml
+[ai]
+protocol = "openai_chat" # openai_chat | openai_responses | anthropic | gemini | offline
+base_url = "https://api.openai.com/v1"
+api_key  = "${AI_API_KEY}"
+model    = "<model-id>"
+timeout_secs = 20
+```
+
+| 协议枚举 | 请求形态 | 鉴权方式 | 典型兼容服务 |
+| :--- | :--- | :--- | :--- |
+| `openai_chat` | `POST {base_url}/chat/completions` | `Authorization: Bearer <key>` | OpenAI、DeepSeek、OpenRouter、Groq、vLLM、各类中转 |
+| `openai_responses` | `POST {base_url}/responses` | `Authorization: Bearer <key>` | OpenAI Responses API 及兼容网关 |
+| `anthropic` | `POST {base_url}/messages`（`system` + `messages` + `max_tokens`） | `x-api-key` + `anthropic-version: 2023-06-01` | Anthropic 官方及兼容代理 |
+| `gemini` | `POST {base_url}/models/{model}:generateContent` | `x-goog-api-key` | Google Gemini API |
+| `offline`（自动降级） | 纯 Rust 本地模板与归因引擎 | 无 | 断网、超时、模拟离线时自动接管 |
+
+**适配器只做纯函数**：每个协议实现 `build_request(&Prompt) -> HttpRequest` 与 `parse_response(&[u8]) -> Result<String>`，真正的网络 IO 统一由 app 层通过 NSH 的 `fetch` 执行（见 4.1 节）。四种协议共用同一套 Prompt 和 JSON 输出约定，不依赖各家不同的 tool-calling 格式；全部非流式，每个协议约 60–80 行。
+
+保留原生协议而不只做 OpenAI 兼容层的理由：Anthropic 虽然有官方 OpenAI SDK 兼容端点，但原生 `/v1/messages` 是主路径，功能也最全；部分网关只暴露 `/responses`，字段与 Chat Completions 不同；Gemini 原生 `generateContent` 支持 `responseMimeType: "application/json"`，输出意图 JSON 更稳。
+
+### 3.1 AI 的三个职责（Deterministic Core + LLM）
+
+1. **意图解析（What-if 的关键一步）**：用户的自由文本（如 “Can I move this to Wednesday?”）→ LLM 按固定 JSON Schema 输出结构化意图：
+
+   ```json
+   {"intent": "reschedule" | "earliest_window" | "chain_tasks" | "explain",
+    "task": "blade_delamination_repair", "site": "hardegsen",
+    "target_day": "2026-12-09", "second_task": null}
+   ```
+
+   Rust 端严格校验（serde + 枚举），校验失败则回退到快捷芯片的选择 UI。**LLM 不做任何阈值判断或窗口计算。**
+2. **确定性求解**：`crates/core::what_if` 根据意图算出 `WhatIfResult`（窗口、阻断因子、余量）。
+3. **角色化解释**：把 `AssessmentReport` / `WhatIfResult`、角色、语言注入 Prompt，生成 What / Why / Who / When-to-improve 的简明建议（Manager 偏排班，Technician 偏现场安全）。
+
+断网、超时或 JSON 不合法时，`OfflineAdvisor` 输出同结构的结论（意图解析退化为快捷芯片），保证**永不白屏、永不报错**。
+
+---
+
+## 4. 纯 Rust + NSH 0.6.1 项目结构
+
+```text
+HackSTEM-7/
+├── Cargo.toml                      # Cargo Workspace (edition 2024)
+├── PLAN.md
+├── config/                         # 通过 include_str! 编译进 app
+│   ├── app.toml                    # 默认数据源、AI 协议、缓存策略
+│   ├── providers.toml              # MyWeather&Energy endpoint / 鉴权 / 变量 ID 映射 / 单位
+│   ├── sites.toml                  # 风场清单（经纬度 + 时区）
+│   └── tasks.toml                  # 2 角色 × 6 任务的阈值与连续窗口
+├── fixtures/
+│   └── hardegsen_demo.json         # 离线演示数据（上午安全、14:00 后雷电升高）
+└── crates/
+    ├── core/                       # 纯 Rust 领域与决策引擎（无 UI / 无网络 / 无 IO）
+    │   └── src/
+    │       ├── model.rs            # Role, TaskId, Site(tz), HourlyWeather, RiskLevel, Action
+    │       ├── config.rs           # toml 解析与校验
+    │       ├── evaluator.rs        # 逐小时判定 + 连续窗口搜索 + 余量评分 + Go/Delay/NoGo 规则
+    │       ├── what_if.rs          # 改期 / 最早窗口 / 单人双任务串联
+    │       ├── intent.rs           # LLM 意图 JSON 的类型与校验
+    │       ├── cache.rs            # 缓存新鲜度与降级状态计算（纯逻辑）
+    │       ├── alerts.rs           # 从预报生成告警时间线（供离线预置告警与模拟 Alert Service 共用）
+    │       ├── sms.rs              # ≤160 字符应急 SMS 编码器
+    │       └── offline_advisor.rs  # 多语言确定性解释器
+    ├── providers/                  # 纯函数适配器：构造请求 + 解析响应，不做 IO
+    │   └── src/
+    │       ├── weather/
+    │       │   ├── mod.rs          # WeatherProvider trait
+    │       │   ├── open_meteo.rs   # 含 wind_speed_unit=ms、ICON-D2 LPI 映射与回退
+    │       │   ├── fixture.rs
+    │       │   └── my_weather_energy.rs # 按 brief 10.4 请求格式预写
+    │       └── ai/
+    │           ├── mod.rs          # AiProtocol trait + AiConfig
+    │           ├── openai_chat.rs
+    │           ├── openai_responses.rs
+    │           ├── anthropic.rs
+    │           ├── gemini.rs
+    │           └── prompt.rs       # 意图解析 Prompt + 角色化解释 Prompt
+    └── app/                        # NSH 0.6.1 原生 UI（iOS / Android / macOS）
+        ├── Cargo.toml
+        ├── locales/                # NSH 要求放在 app crate 的 Cargo.toml 旁边
+        │   ├── en.toml
+        │   ├── de.toml
+        │   └── es.toml
+        ├── src/
+        │   ├── lib.rs              # NSH Root / App
+        │   ├── main.rs             # macOS 本地预览入口
+        │   ├── net.rs              # 统一用 nsh_core::prelude::fetch 执行 providers 构造的请求
+        │   ├── store.rs            # 用 NSH storage 持久化预报缓存与设置
+        │   ├── state.rs            # 响应式状态（角色、风场、任务、离线开关、AI 配置）
+        │   ├── theme.rs            # 高对比度户外配色（绿/琥珀/红）
+        │   └── views/
+        │       ├── top_bar.rs      # 风场、角色(24h/7d)、网络状态胶囊、语言切换
+        │       ├── decision.rs     # Tab 1: 主决策屏
+        │       ├── windows.rs      # Tab 2: 24h 条带 / 7d 矩阵
+        │       ├── assistant.rs    # Tab 3: What-if
+        │       ├── alerts.rs       # Tab 4: 告警流 + 缓存状态 + 模拟 Alert Service
+        │       └── settings.rs     # AI(协议/URL/Key/Model)、天气源、模拟离线
+        └── tests/                  # nsh-testing 无头 UI 测试（cargo test）
+```
+
+### 4.1 NSH 0.6.1 使用要点（已对照 nsh.dev 文档）
+
+- **网络**：iOS/Android 上必须用 NSH 的 `fetch`（底层是 NSURLSession / HttpURLConnection），在 task 或 `resource` 里 await；不引入 reqwest/tokio。providers 保持纯函数，便于单测和替换。
+- **i18n**：`crates/app/locales/` 下放 rust-i18n 格式文件，用 NSH 的 `t!` 和 `set_locale` 实现运行时切换。`nsh-i18n` crate 只是数字/日期格式化的 CLDR 数据，不是翻译 API。
+- **Tab 栏**：系统 TabBar 在 `nsh/mobile`（仅 iOS/Android）；macOS 预览用自绘底部 Tab 作为回退。
+- **测试**：`nsh_testing::Headless` 跑在 `cargo test` 里，不需要 QuickJS。
+- **系统通知**：`nsh_core::prelude` 提供 `request_notification_permission` / `show_notification` / `close_notification` / `set_badge` / `next_notification_press`；iOS 走 Notification Center，Android 需在 `nsh.json` 声明 `notifications` 能力（`nsh package` 会自动写入 `POST_NOTIFICATIONS`）。`Notification` 只有 `id/title/body/silent/sound`，**没有定时触发字段**，只能立即弹出。macOS 上在 `nsh run` 的未打包宿主中不可用，需用签名的 app bundle 测试。
+- **独立打包的 App 没有 host channel**（只有嵌入原生宿主时才有），所以 iOS 后台定时通知要在 `crates/app` 里加一个 `#[cfg(target_os = "ios")]` 小模块，用 `objc2-user-notifications` 直接调用 `UNUserNotificationCenter`。
+- **环境**：本机目前未安装 `nsh` CLI，cargo 缓存里只有 0.5.x（`Afterproof-nsh` 曾需 vendor 补丁）。Phase 0 必须先验证 0.6.1 能在 iOS 模拟器和 Android 模拟器上跑通。
+
+---
+
+## 5. 告警与弱网韧性设计（Level 4）
+
+官方要求（brief 5.4 节）：*展示告警如何到达用户；可考虑应用通知、fallback 逻辑或模拟 SMS / 广播；不需要真实电信实现。* 我们把告警分成三层，逻辑上自洽：
+
+1. **在线：实时告警**。拉取新预报后由 `core::alerts` 重算，变化即弹出 App 内强告警横幅，并通过 NSH `show_notification` 发出系统通知。
+2. **离线：预置告警（Pre-armed alerts）**。在线时就把未来 24 h / 7 d 的告警时间线（如“14:00 雷电概率超阈值”）算好并随缓存保存。断网后 App 按本地时钟照常倒计时，到点时在前台用横幅加 `show_notification` 触发，界面标明“基于 X 小时前的缓存预报”。这是**手机端真正能离线工作**的部分。
+   - **P1（iOS 加分项）**：把预置告警通过 `objc2-user-notifications` 提交给 `UNUserNotificationCenter`（`UNCalendarNotificationTrigger`），App 挂起或被杀后也能离线定时弹出。每次刷新预报时先撤销旧的计划通知，再重新提交。
+   - **Android 后台定时**（AlarmManager / WorkManager）需要注册 Manifest 组件，列入 Incubathon MVP 路线图，比赛中不做。
+3. **手机完全失联：模拟 Site Alert Service**。现实中 SMS / 广播必须由服务端发出。演示时在 Tab 4 内用同一个 `core::alerts` + `core::sms` 模拟“风场告警服务”的发件箱，明确标注为**服务端角色的模拟**。展示的报文如：
+   `[SAFE-ALERT] Hardegsen | Blade Repair: DELAY | Safe 08-12 | Lightning >5% after 14h`
+   因为 core 无 IO、可移植，生产时同一个 crate 可原样放到服务端运行。
+
+---
+
+## 6. Mobile-First 界面与交互设计
+
+1. **顶部紧凑状态栏**：风场选择器（`Hardegsen · 51.65°N, 9.83°E`）；角色分段器（`Technician · 24h` / `Manager · 7d`）；网络模式胶囊（`Online` / `Cached Offline` / `SMS Fallback`）；语言切换 `EN / DE / ES`。
+2. **Tab 1 — Decision**：
+   - 任务选择 + 计划时段选择；
+   - **结论卡**：`Action` 大徽章（GO / DELAY / NO-GO）+ `RiskLevel` 小标签（Low / Caution / High）+ 推荐窗口 + 一句话动作；
+   - AI 解读卡（标注来源：云端模型名 / Offline）；
+   - 风险因子状态条（只展示与当前任务相关的变量，显示当前值、阈值与余量）。
+3. **Tab 2 — Windows**：Technician 看 24 h 逐小时条带，点击红/黄小时显示违例项（`14:00 · Lightning 18% > 5%`）；Manager 看 7 天每日最佳窗口矩阵。
+4. **Tab 3 — Assistant**：3 个快捷芯片（*Move to tomorrow?* / *Two tasks tomorrow?* / *Earliest safe window?*）+ 自由提问。自由提问走第 3.1 节的“意图解析 → 确定性求解 → 解释”链路。
+5. **Tab 4 — Alerts & Resilience**：按角色过滤的告警流；缓存时间与剩余可离线评估小时数；预置告警时间线；模拟 Site Alert Service 发件箱。
+6. **Settings**：天气源切换（`Open-Meteo` / `Hardegsen Fixture` / `MyWeather&Energy`）；AI 协议表单 + 测试连接；`Simulate Offline` 开关。
+
+---
+
+## 7. 性能指标（Pitch 卖点，用实测数字说话）
+
+在 iOS 模拟器 / 真机与 Android 模拟器上实测并写进 Pitch：
+
+- 安装包体积（`.ipa` / `.apk`）；
+- 冷启动到首屏结论的耗时；
+- 常驻内存；
+- `evaluator` 对 6 任务 × 7 天 × 逐小时的完整评估耗时（`cargo bench` 或简单计时）；
+- 单次预报缓存体积，及离线可评估时长。
+
+不写未经测量的数字。
+
+---
+
+## 8. 分阶段执行路线图
+
+### Phase 0：NSH 0.6.1 环境验证（最先做）
+- 安装 `nsh` CLI，`nsh init --template rust`，在 iOS 模拟器、Android 模拟器、macOS 跑通 Hello。
+- 验证 `fetch`（请求 Open-Meteo）、storage 读写、`t!` 运行时切换语言、`nsh/mobile` TabBar、`show_notification`（iOS 模拟器 + Android 模拟器）。
+- 验证 `objc2-user-notifications` 能否在 NSH 独立打包的 iOS App 中提交定时通知（决定 P1 是否可做）。
+- 任何一项不通，先记录下来，再决定补丁或绕行方案。
+
+### Phase 1：确定性安全内核
+- Workspace、`config/*.toml`、`fixtures/hardegsen_demo.json`。
+- `crates/core`：模型、阈值判定、连续窗口搜索、RiskLevel / Action 判定规则、What-if 求解、意图校验、告警时间线、SMS 编码、离线解释器。
+- 单元测试：6 个任务、跨午夜、时区、雷电突增、刚好凑足 N 小时、Go / Delay / NoGo 三分支、Caution 的 4 条触发条件、warn 默认缓冲推导、LPI 分段映射。
+
+### Phase 2：适配器层
+- `OpenMeteoProvider`（m/s、时区、ICON-D2 LPI 映射与 48 h 后回退）、`FixtureProvider`、`MyWeatherEnergyProvider` 骨架（按 brief 10.4 请求格式）。
+- 4 种 AI 协议的请求构造与响应解析 + 超时降级；意图解析 Prompt 与 JSON 校验。
+- 用录制的响应样本做解析单测。
+
+### Phase 3：NSH 原生界面
+- 顶部栏、4 个 Tab、Settings、三语切换。
+- `nsh-testing` 无头测试；在 iOS 模拟器（主）与 Android 模拟器上完成视觉与交互验收。
+- 采集第 7 节的性能数字。
+
+### Phase 4：比赛当天（2026-12-03）切换清单
+1. **接入官方 API**：在 `config/providers.toml` 填入 endpoint、鉴权和变量 ID 映射，核对单位与时间格式。目标 15 分钟，预留 1 小时应对响应结构差异（只改 `parse`）。
+2. **更新阈值与风场**：替换 `config/tasks.toml`、`config/sites.toml`，重新 `nsh run`。
+3. **验证官方测试用例**：逐一跑通 Manager（7 天）与 Technician（24 小时），核对窗口与解释一致。
+4. **Pitch 演示流**：在线查询 → What-if 自由提问 → 一键模拟断网（缓存 + 预置告警继续工作）→ 模拟 SMS → 切换 DE/ES → 展示性能实测数字。
