@@ -6,6 +6,7 @@ const FORECAST_CACHE_PREFIX: &str = "hackstem.forecast.v1.";
 const AI_CONFIG_KEY: &str = "hackstem.ai_config.v1";
 const OFFLINE_MODE_KEY: &str = "hackstem.offline_mode.v1";
 const PROVIDER_KEY: &str = "hackstem.weather_provider.v1";
+const LANGUAGE_PREF_KEY: &str = "hackstem.language_pref.v1";
 
 pub fn save_forecast(site_id: &str, forecast: &ForecastSeries) -> Result<usize, String> {
     let json = serde_json::to_string(forecast).map_err(|e| e.to_string())?;
@@ -45,4 +46,12 @@ pub fn save_weather_provider(provider: &str) {
 
 pub fn load_weather_provider() -> Option<String> {
     Storage::get_item(PROVIDER_KEY)
+}
+
+pub fn save_language_preference(raw: &str) {
+    let _ = Storage::set_item(LANGUAGE_PREF_KEY, raw);
+}
+
+pub fn load_language_preference() -> Option<String> {
+    Storage::get_item(LANGUAGE_PREF_KEY)
 }

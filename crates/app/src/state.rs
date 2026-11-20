@@ -4,8 +4,8 @@ use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::{
     Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
     LocaleCode, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel, Role, ScheduledAlert,
-    Site, SitesConfig, TaskId, TasksConfig, WhatIfIntentKind, alerts, cache, config, evaluator,
-    intent, offline_advisor, sms, what_if,
+    Site, SitesConfig, TaskId, TasksConfig, WhatIfIntentKind, WorkingHours, alerts, cache, config,
+    evaluator, intent, offline_advisor, sms, what_if,
 };
 use hackstem_providers::ai::prompt::{
     build_assessment_explanation_prompt, build_intent_prompt, build_what_if_explanation_prompt,
@@ -66,12 +66,75 @@ impl WeatherProviderKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguagePreference {
+    FollowSystem,
+    Manual(LocaleCode),
+}
+
+impl LanguagePreference {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FollowSystem => "system",
+            Self::Manual(LocaleCode::En) => "en",
+            Self::Manual(LocaleCode::De) => "de",
+            Self::Manual(LocaleCode::Es) => "es",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "en" => Self::Manual(LocaleCode::En),
+            "de" => Self::Manual(LocaleCode::De),
+            "es" => Self::Manual(LocaleCode::Es),
+            _ => Self::FollowSystem,
+        }
+    }
+}
+
+/// Resolves the first supported locale subtag from `nsh_core::prelude::locale_settings().languages`,
+/// falling back to English (`LocaleCode::En`).
+pub fn resolve_system_locale(languages: &nsh_core::platform::Languages) -> LocaleCode {
+    for loc in languages.iter() {
+        match loc.language().to_ascii_lowercase().as_str() {
+            "en" => return LocaleCode::En,
+            "de" => return LocaleCode::De,
+            "es" => return LocaleCode::Es,
+            _ => {}
+        }
+    }
+    LocaleCode::En
+}
+
+pub fn language_native_name(code: LocaleCode) -> &'static str {
+    match code {
+        LocaleCode::En => "English",
+        LocaleCode::De => "Deutsch",
+        LocaleCode::Es => "Español",
+    }
+}
+
+pub fn ai_protocol_display_name(kind: AiProtocolKind, locale: LocaleCode) -> &'static str {
+    match kind {
+        AiProtocolKind::Offline => match locale {
+            LocaleCode::En => "Offline advisor",
+            LocaleCode::De => "Offline-Berater",
+            LocaleCode::Es => "Asesor sin conexión",
+        },
+        AiProtocolKind::OpenAiChat => "OpenAI Chat",
+        AiProtocolKind::OpenAiResponses => "OpenAI Responses",
+        AiProtocolKind::Anthropic => "Anthropic",
+        AiProtocolKind::Gemini => "Gemini",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
     pub id: u64,
     pub is_user: bool,
     pub text: SharedString,
     pub source: SharedString,
+    pub verdict: Option<Action>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +155,12 @@ pub struct AppStore {
     pub planned_day_offset: Signal<i64>,
     pub planned_start_hour: Signal<u32>,
     pub planned_duration_hours: Signal<u32>,
+    pub language_pref: Signal<LanguagePreference>,
     pub locale: Signal<LocaleCode>,
     pub settings_open: Signal<bool>,
+    pub site_sheet_open: Signal<bool>,
+    pub task_sheet_open: Signal<bool>,
+    pub windows_range_7d: Signal<bool>,
     pub offline_mode: Signal<bool>,
     pub weather_provider: Signal<WeatherProviderKind>,
     pub ai_config: Signal<AiConfig>,
@@ -141,7 +208,13 @@ impl AppStore {
             .unwrap_or_else(|| sites_config.sites[0].clone());
         let initial_role = Role::SiteTechnician;
         let initial_task = TaskId::BladeDelaminationRepair;
-        let initial_locale = app_config.default_locale;
+        let initial_lang_pref = store::load_language_preference()
+            .map(|raw| LanguagePreference::parse(&raw))
+            .unwrap_or(LanguagePreference::FollowSystem);
+        let initial_locale = match initial_lang_pref {
+            LanguagePreference::Manual(code) => code,
+            LanguagePreference::FollowSystem => resolve_system_locale(&locale_settings().languages),
+        };
         let initial_offline = store::load_offline_mode();
         let initial_provider = store::load_weather_provider()
             .map(|raw| WeatherProviderKind::parse(&raw))
@@ -174,6 +247,7 @@ impl AppStore {
             now_epoch_ms: now_ms,
             stale_after_hours: app_config.stale_after_hours,
             post_window_buffer_hours: app_config.post_window_buffer_hours,
+            default_working_hours: Some(app_config.working_hours),
         };
         let task_spec = tasks_config
             .find(initial_task)
@@ -192,7 +266,8 @@ impl AppStore {
         );
         let initial_advice = offline_advisor::explain_assessment(&initial_report, initial_locale);
         let initial_alerts = alerts::generate_alert_timeline(&initial_report);
-        let initial_sms = SharedString::from(sms::format_sms_alert(&initial_report));
+        let initial_sms =
+            SharedString::from(sms::format_merged_alerts_sms(&initial_report, &initial_alerts));
 
         let store = Self {
             active_tab: signal(0),
@@ -203,8 +278,12 @@ impl AppStore {
             planned_day_offset: signal(0),
             planned_start_hour: signal(8),
             planned_duration_hours: signal(8),
+            language_pref: signal(initial_lang_pref),
             locale: signal(initial_locale),
             settings_open: signal(false),
+            site_sheet_open: signal(false),
+            task_sheet_open: signal(false),
+            windows_range_7d: signal(initial_role == Role::SiteManager),
             offline_mode: signal(initial_offline),
             weather_provider: signal(initial_provider),
             ai_config: signal(initial_ai),
@@ -232,6 +311,17 @@ impl AppStore {
             running_ai: stored(None),
         };
         set_locale(Locale::parse(initial_locale.as_str()));
+        effect(move || {
+            let langs = locale_settings().languages;
+            if store.language_pref.get() == LanguagePreference::FollowSystem {
+                let resolved = resolve_system_locale(&langs);
+                if store.locale.get_untracked() != resolved {
+                    store.locale.set(resolved);
+                    set_locale(Locale::parse(resolved.as_str()));
+                    store.recompute();
+                }
+            }
+        });
         store
     }
 
@@ -265,6 +355,12 @@ impl AppStore {
             .expect("task exists in embedded config")
     }
 
+    pub fn effective_working_hours(&self, id: TaskId) -> Option<WorkingHours> {
+        let task = self.task_spec(id);
+        let default_hours = self.app_config.with(|cfg| cfg.working_hours);
+        task.working_hours.or(Some(default_hours))
+    }
+
     pub fn select_role(&self, role: Role) {
         let current_task = self.task_id.get_untracked();
         let next_task = if role.default_tasks().contains(&current_task) {
@@ -275,6 +371,23 @@ impl AppStore {
         batch(|| {
             self.role.set(role);
             self.task_id.set(next_task);
+            self.windows_range_7d.set(role == Role::SiteManager);
+            self.selected_hour_index.set(None);
+        });
+        self.recompute();
+    }
+
+    pub fn set_windows_range_7d(&self, seven_days: bool) {
+        let target_role = if seven_days {
+            Role::SiteManager
+        } else {
+            Role::SiteTechnician
+        };
+        batch(|| {
+            self.windows_range_7d.set(seven_days);
+            if self.role.get_untracked() != target_role {
+                self.role.set(target_role);
+            }
             self.selected_hour_index.set(None);
         });
         self.recompute();
@@ -343,20 +456,60 @@ impl AppStore {
     }
 
     pub fn set_locale_code(&self, code: LocaleCode) {
-        self.locale.set(code);
-        set_locale(Locale::parse(code.as_str()));
+        self.set_language_preference(LanguagePreference::Manual(code));
+    }
+
+    pub fn set_language_preference(&self, pref: LanguagePreference) {
+        store::save_language_preference(pref.as_str());
+        let resolved = match pref {
+            LanguagePreference::Manual(code) => code,
+            LanguagePreference::FollowSystem => resolve_system_locale(&locale_settings().languages),
+        };
+        batch(|| {
+            self.language_pref.set(pref);
+            self.locale.set(resolved);
+        });
+        set_locale(Locale::parse(resolved.as_str()));
         self.recompute();
+    }
+
+    pub fn system_language_display(&self) -> SharedString {
+        let resolved = resolve_system_locale(&locale_settings().languages);
+        SharedString::from(language_native_name(resolved))
+    }
+
+    pub fn updated_at_label(&self) -> String {
+        self.forecast.with(|forecast| {
+            if let Some(first) = forecast.hours.first() {
+                let offset_ms = forecast
+                    .fetched_at_epoch_ms
+                    .saturating_sub(first.epoch_ms);
+                let local_updated = first.local_time + Duration::milliseconds(offset_ms);
+                local_updated.format("%H:%M").to_string()
+            } else {
+                "--:--".to_owned()
+            }
+        })
+    }
+
+    pub fn has_pending_alerts(&self) -> bool {
+        let role = self.role.get();
+        self.alerts_timeline.with(|list| {
+            list.iter().any(|alert| {
+                alert.role == role
+                    && matches!(
+                        alert.channel,
+                        hackstem_core::AlertChannel::InApp
+                            | hackstem_core::AlertChannel::PreArmedOffline
+                    )
+            })
+        })
     }
 
     pub fn toggle_offline(&self, offline: bool) {
         self.offline_mode.set(offline);
         store::save_offline_mode(offline);
-        if offline {
-            self.status_notice
-                .set(Some("Offline mode active: using cached forecast & local engine".into()));
-        } else {
-            self.status_notice.set(None);
-        }
+        self.status_notice.set(None);
         self.recompute();
     }
 
@@ -383,6 +536,7 @@ impl AppStore {
         let locale = self.locale.get_untracked();
         let stale_after = self.app_config.with(|c| c.stale_after_hours);
         let buffer_hours = self.app_config.with(|c| c.post_window_buffer_hours);
+        let default_working_hours = Some(self.app_config.with(|c| c.working_hours));
 
         let now_ms = reference_now_ms(&forecast);
         let planned = compute_planned_period(&forecast, day_offset, start_hour, duration);
@@ -391,11 +545,12 @@ impl AppStore {
             now_epoch_ms: now_ms,
             stale_after_hours: stale_after,
             post_window_buffer_hours: buffer_hours,
+            default_working_hours,
         };
         let report = evaluator::evaluate(&forecast, role, &spec, planned, eval_opts);
         let c_status = cache::compute_cache_status(&forecast, now_ms, stale_after);
         let timeline = alerts::generate_alert_timeline(&report);
-        let sms_text = SharedString::from(sms::format_sms_alert(&report));
+        let sms_text = SharedString::from(sms::format_merged_alerts_sms(&report, &timeline));
         let offline_advice = offline_advisor::explain_assessment(&report, locale);
 
         let prev_ids = self.scheduled_ios_ids.with(|v| v.clone());
@@ -568,7 +723,11 @@ impl AppStore {
             Err(_) => return,
         };
         store.loading_ai.set(true);
-        let model_label = SharedString::from(format!("{} ({:?})", cfg.model, cfg.protocol));
+        let model_label = SharedString::from(if cfg.model.trim().is_empty() {
+            ai_protocol_display_name(cfg.protocol, locale).to_owned()
+        } else {
+            cfg.model.clone()
+        });
         let task = spawn(async move {
             let reply = net::execute_http(req)
                 .await
@@ -596,7 +755,7 @@ impl AppStore {
         let Some(proto) = protocol_for(cfg.protocol) else {
             store
                 .ai_test_status
-                .set("Offline Deterministic engine active (no cloud call needed)".into());
+                .set("Offline advisor active (no network needed)".into());
             return;
         };
         let prompt = AiPrompt {
@@ -628,7 +787,7 @@ impl AppStore {
 
     pub fn ask_what_if_chip(&self, kind: WhatIfIntentKind, display_question: String) {
         let store = *self;
-        store.push_chat(true, display_question.clone(), "User".into());
+        store.push_chat(true, display_question.clone(), "User".into(), None);
         let forecast = store.forecast.get_untracked();
         let role = store.role.get_untracked();
         let task = store.task_id.get_untracked();
@@ -669,7 +828,7 @@ impl AppStore {
             return;
         }
         let store = *self;
-        store.push_chat(true, trimmed.clone(), "User".into());
+        store.push_chat(true, trimmed.clone(), "User".into(), None);
         let cfg = store.ai_config.get_untracked();
         let role = store.role.get_untracked();
         let site = store.current_site_untracked();
@@ -742,9 +901,11 @@ impl AppStore {
             now_epoch_ms: reference_now_ms(&forecast),
             stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
+            default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
         };
         match what_if::solve(&parsed, &forecast, role, &tasks, planned, eval_opts) {
             Ok(result) => {
+                let verdict = Some(result.primary_report.action);
                 let offline = offline_advisor::explain_what_if(&result, locale);
                 let cfg = store.ai_config.get_untracked();
                 if !store.offline_mode.get_untracked()
@@ -753,7 +914,11 @@ impl AppStore {
                     let prompt = build_what_if_explanation_prompt(&result, &question, locale);
                     if let Ok(req) = proto.build_request(&cfg, &prompt) {
                         store.loading_ai.set(true);
-                        let source = SharedString::from(format!("{} ({:?})", cfg.model, cfg.protocol));
+                        let source = SharedString::from(if cfg.model.trim().is_empty() {
+                            ai_protocol_display_name(cfg.protocol, locale).to_owned()
+                        } else {
+                            cfg.model.clone()
+                        });
                         spawn(async move {
                             let text = net::execute_http(req)
                                 .await
@@ -764,19 +929,25 @@ impl AppStore {
                                     format!("{}\n{}", offline.headline, offline.why)
                                 });
                             store.loading_ai.set(false);
-                            store.push_chat(false, text, source);
+                            store.push_chat(false, text, source, verdict);
                         });
                         return;
                     }
                 }
                 let reply = format!("{}\n{} {}", offline.headline, offline.action_text, offline.why);
-                store.push_chat(false, reply, offline.source_label.into());
+                store.push_chat(
+                    false,
+                    reply,
+                    ai_protocol_display_name(AiProtocolKind::Offline, locale).into(),
+                    verdict,
+                );
             }
             Err(err) => {
                 store.push_chat(
                     false,
                     format!("Could not evaluate scenario: {err}"),
-                    "Core Solver".into(),
+                    ai_protocol_display_name(AiProtocolKind::Offline, locale).into(),
+                    None,
                 );
             }
         }
@@ -824,7 +995,13 @@ impl AppStore {
         });
     }
 
-    fn push_chat(&self, is_user: bool, text: String, source: SharedString) {
+    fn push_chat(
+        &self,
+        is_user: bool,
+        text: String,
+        source: SharedString,
+        verdict: Option<Action>,
+    ) {
         let id = self.next_id();
         self.chat_messages.update(|list| {
             list.push(ChatMessage {
@@ -832,6 +1009,7 @@ impl AppStore {
                 is_user,
                 text: text.into(),
                 source,
+                verdict,
             });
         });
     }

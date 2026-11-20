@@ -1,11 +1,16 @@
-use chrono::{Duration, NaiveDate, NaiveDateTime};
+use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
 use hackstem_core::cache::compute_cache_status;
-use hackstem_core::config::{load_embedded_sites_config, load_embedded_tasks_config};
-use hackstem_core::evaluator::{evaluate, evaluate_hour, find_windows};
+use hackstem_core::config::{
+    load_embedded_sites_config, load_embedded_tasks_config, parse_app_config, parse_tasks_config,
+};
+use hackstem_core::evaluator::{
+    evaluate, evaluate_hour, find_windows, find_windows_within, post_window_hazards,
+    window_factor_readings,
+};
 use hackstem_core::{
     Action, AssessmentReport, CautionReason, EvalOptions, ForecastSeries, HourlyWeather,
     MetricKind, MetricStatus, PlannedPeriod, RiskLevel, Role, Site, TaskId, TaskSpec,
-    TaskThresholds, ThresholdBound,
+    TaskThresholds, ThresholdBound, WorkingHours,
 };
 use serde::Deserialize;
 
@@ -411,7 +416,19 @@ fn a_midnight_crossing_window_runs_from_2200_to_0300() {
     assert_eq!(windows[0].end, time(19));
     assert!(windows[0].end.date() > windows[0].start.date());
     assert_eq!(windows[0].hours, 5);
-    let report = assess(&forecast(24), &task, 14, 19);
+    let report = evaluate(
+        &forecast(24),
+        task.role,
+        &task,
+        PlannedPeriod {
+            start: time(14),
+            end: time(19),
+        },
+        EvalOptions {
+            default_working_hours: None,
+            ..EvalOptions::new(weather(0).epoch_ms)
+        },
+    );
     assert_eq!(report.action, Action::Go);
     assert_eq!(report.risk_level, RiskLevel::Low);
     assert_eq!(report.recommended_window, Some(windows[0].clone()));
@@ -474,17 +491,26 @@ fn delay_recommends_the_first_later_window_and_reports_improvement() {
 
 #[test]
 fn delay_prefers_a_window_at_or_after_planned_start_over_an_earlier_one() {
-    let mut forecast = forecast(20);
-    for hour in &mut forecast.hours[3..14] {
+    let mut forecast = forecast(28);
+    for hour in &mut forecast.hours[3..22] {
         hour.wind_speed_ms = 10.0;
     }
-    let report = assess(&forecast, &wind_task(3), 10, 12);
+    let report = evaluate(
+        &forecast,
+        Role::SiteManager,
+        &wind_task(3),
+        PlannedPeriod {
+            start: time(10),
+            end: time(12),
+        },
+        EvalOptions::new(weather(0).epoch_ms),
+    );
     assert_eq!(report.action, Action::Delay);
     assert_eq!(
         report.recommended_window.expect("later window").start,
-        time(14)
+        time(22)
     );
-    assert_eq!(report.expected_improvement_at, Some(time(14)));
+    assert_eq!(report.expected_improvement_at, Some(time(22)));
 }
 
 #[test]
@@ -703,18 +729,18 @@ fn all_four_caution_reasons_are_collected_in_order() {
 
 #[test]
 fn site_access_requires_the_full_planned_period_and_cannot_use_a_shorter_subwindow() {
-    let mut forecast = forecast(16);
-    forecast.hours[7].lightning_probability_pct = 5.0;
+    let mut forecast = forecast(8);
+    forecast.hours[3].lightning_probability_pct = 5.0;
     let task = task(TaskId::SiteAccess);
-    let report = assess(&forecast, &task, 0, 8);
+    let report = assess(&forecast, &task, 0, 4);
     assert_eq!(report.action, Action::Delay);
     let window = report.recommended_window.expect("full replacement period");
     assert_eq!(
         (window.start, window.end, window.hours),
-        (time(8), time(16), 8)
+        (time(4), time(8), 4)
     );
-    forecast.hours.truncate(15);
-    let report = assess(&forecast, &task, 0, 8);
+    forecast.hours.truncate(7);
+    let report = assess(&forecast, &task, 0, 4);
     assert_eq!(report.action, Action::NoGo);
 }
 
@@ -947,6 +973,88 @@ fn hardegsen_fixture_allows_morning_work_with_caution_before_the_lightning_spike
 }
 
 #[test]
+fn go_verdict_window_factors_are_never_exceeded_even_when_planned_period_has_later_hazards() {
+    let mut forecast = forecast(11);
+    for hour in &mut forecast.hours[4..6] {
+        hour.wind_speed_ms = 9.4;
+        hour.wind_gust_ms = 11.0;
+    }
+    for hour in &mut forecast.hours[6..8] {
+        hour.wind_speed_ms = 11.0;
+        hour.wind_gust_ms = 17.5;
+        hour.lightning_probability_pct = 32.0;
+    }
+    forecast.hours[6].lightning_probability_pct = 30.0;
+    forecast.hours[7].lightning_is_estimated = true;
+    forecast.hours[10].precipitation_mm_h = 8.0;
+
+    let report = assess(&forecast, &task(TaskId::BladeDelaminationRepair), 0, 8);
+    assert_eq!(report.action, Action::Go);
+    assert_eq!(report.risk_level, RiskLevel::Caution);
+    let window = report.recommended_window.as_ref().expect("safe window");
+    assert_eq!((window.start, window.end), (time(0), time(6)));
+
+    let factors = window_factor_readings(&report);
+    assert!(
+        factors
+            .iter()
+            .all(|reading| reading.status != MetricStatus::Exceeded)
+    );
+    for (reading, metric, actual) in [
+        (&factors[0], MetricKind::WindSpeedMs, 9.4),
+        (&factors[1], MetricKind::WindGustMs, 11.0),
+    ] {
+        assert_eq!(reading.metric, metric);
+        assert_eq!(reading.status, MetricStatus::Warn);
+        assert_eq!(reading.actual, actual);
+        assert_eq!(reading.peak_hour, time(4));
+        assert_eq!(reading.span_start, Some(time(4)));
+        assert_eq!(reading.span_end, Some(time(6)));
+    }
+
+    let hazards = post_window_hazards(&report);
+    assert_eq!(hazards.len(), 3);
+    assert_eq!(hazards[0].metric, MetricKind::LightningProbabilityPct);
+    assert_eq!(hazards[0].actual, 32.0);
+    assert_eq!(hazards[0].peak_hour, time(7));
+    assert!(hazards[0].is_estimated);
+    assert_eq!(hazards[1].metric, MetricKind::WindGustMs);
+    assert_eq!(hazards[1].actual, 17.5);
+    for hazard in hazards {
+        assert_eq!(hazard.status, MetricStatus::Exceeded);
+        assert_eq!(hazard.span_start, Some(time(6)));
+        assert_eq!(hazard.span_end, Some(time(8)));
+    }
+}
+
+#[test]
+fn nogo_verdict_factors_reflect_planned_exceeded_hazards() {
+    let mut forecast = forecast(10);
+    for hour in &mut forecast.hours {
+        hour.temperature_2m_c = 4.0;
+    }
+    forecast.hours[3].temperature_2m_c = -2.0;
+    forecast.hours[8].temperature_2m_c = -10.0;
+    let task = metric_task(
+        MetricKind::TemperatureMinC,
+        ThresholdBound::new(5.0, Some(7.0)),
+    );
+    let report = assess(&forecast, &task, 0, 8);
+    assert_eq!(report.action, Action::NoGo);
+    let readings = window_factor_readings(&report);
+    assert_eq!(readings.len(), 1);
+    let reading = &readings[0];
+    assert_eq!(reading.status, MetricStatus::Exceeded);
+    assert_eq!(reading.metric, MetricKind::TemperatureMinC);
+    assert_eq!(reading.actual, -2.0);
+    assert_eq!(reading.ratio_to_limit, 1.0);
+    assert_eq!(reading.peak_hour, time(3));
+    assert_eq!(reading.span_start, Some(time(0)));
+    assert_eq!(reading.span_end, Some(time(8)));
+    assert_eq!(post_window_hazards(&report), readings);
+}
+
+#[test]
 fn cache_age_is_fractional_and_only_strictly_older_data_is_stale() {
     let forecast = forecast(8);
     let fetched = forecast.fetched_at_epoch_ms;
@@ -1006,4 +1114,145 @@ fn an_empty_forecast_produces_no_go_without_panicking() {
         compute_cache_status(&forecast, weather(0).epoch_ms, 6.0).remaining_horizon_hours,
         0
     );
+}
+
+#[test]
+fn working_hours_default_06_to_20_clips_windows_and_never_crosses_overnight() {
+    let forecast = forecast(48);
+    let task = wind_task(3);
+    let report = evaluate(
+        &forecast,
+        Role::SiteManager,
+        &task,
+        PlannedPeriod {
+            start: time(14),
+            end: time(19),
+        },
+        EvalOptions::new(weather(0).epoch_ms),
+    );
+    assert_eq!(report.action, Action::Delay);
+    assert_eq!(report.all_windows_in_horizon.len(), 2);
+    assert_eq!(
+        (
+            report.all_windows_in_horizon[0].start,
+            report.all_windows_in_horizon[0].end
+        ),
+        (time(0), time(12))
+    );
+    assert_eq!(
+        (
+            report.all_windows_in_horizon[1].start,
+            report.all_windows_in_horizon[1].end
+        ),
+        (time(22), time(36))
+    );
+    let recommended = report.recommended_window.expect("next morning window");
+    assert_eq!((recommended.start, recommended.end), (time(22), time(36)));
+}
+
+#[test]
+fn per_task_working_hours_override_and_all_day_shift_boundaries() {
+    let forecast = forecast(48);
+    let mut custom = wind_task(2);
+    custom.working_hours = Some(WorkingHours::new(9, 15));
+    let report = evaluate(
+        &forecast,
+        Role::SiteManager,
+        &custom,
+        PlannedPeriod {
+            start: time(0),
+            end: time(8),
+        },
+        EvalOptions::new(weather(0).epoch_ms),
+    );
+    assert_eq!(report.action, Action::Go);
+    let win = report.recommended_window.expect("custom shift window");
+    assert_eq!((win.start, win.end), (time(1), time(7)));
+
+    let evaluated: Vec<_> = forecast
+        .hours
+        .iter()
+        .map(|h| evaluate_hour(h, &custom))
+        .collect();
+    let all_day = find_windows_within(&evaluated, 3, Some(WorkingHours::ALL_DAY));
+    assert!(all_day.len() >= 2);
+    for w in &all_day {
+        let last_hour = w.end - Duration::hours(1);
+        assert_eq!(w.start.date(), last_hour.date());
+    }
+}
+
+#[test]
+fn invalid_working_hours_in_config_is_rejected() {
+    let bad_app = r#"
+default_weather_provider = "open_meteo"
+default_site_id = "hardegsen"
+default_locale = "en"
+stale_after_hours = 6.0
+post_window_buffer_hours = 2
+[working_hours]
+start_hour = 20
+end_hour = 6
+[ai]
+protocol = "offline"
+base_url = ""
+api_key = ""
+model = ""
+timeout_secs = 20
+"#;
+    assert!(parse_app_config(bad_app).is_err());
+
+    let bad_task = r#"
+[[tasks]]
+id = "site_access"
+role = "site_manager"
+priority = "critical"
+name = "Site access"
+working_hours = { start_hour = 8, end_hour = 25 }
+[tasks.thresholds]
+wind_speed_ms = { limit = 18.0 }
+"#;
+    assert!(parse_tasks_config(bad_task).is_err());
+}
+
+#[test]
+fn seven_day_hardegsen_fixture_covers_full_week_of_varied_days() {
+    #[derive(Deserialize)]
+    struct Fixture {
+        site_id: String,
+        fetched_at_epoch_ms: i64,
+        hours: Vec<HourlyWeather>,
+    }
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../fixtures/hardegsen_demo.json"))
+            .expect("Hardegsen 7-day fixture");
+    let sites = load_embedded_sites_config().expect("site config");
+    let site = sites.find(&fixture.site_id).expect("fixture site").clone();
+    let forecast = ForecastSeries {
+        site,
+        source: "fixture".into(),
+        fetched_at_epoch_ms: fixture.fetched_at_epoch_ms,
+        hours: fixture.hours,
+    };
+    assert_eq!(forecast.hours.len(), 162);
+
+    let repair = task(TaskId::BladeDelaminationRepair);
+    let report = evaluate(
+        &forecast,
+        Role::SiteManager,
+        &repair,
+        PlannedPeriod {
+            start: time(0),
+            end: time(8),
+        },
+        EvalOptions::new(forecast.fetched_at_epoch_ms),
+    );
+    assert_eq!(report.all_windows_in_horizon.len(), 5);
+    for w in &report.all_windows_in_horizon {
+        assert!(w.start.hour() >= 6, "window started before 06:00: {w:?}");
+        assert!(
+            w.end.date() == w.start.date() && w.end.hour() <= 20,
+            "window ended after 20:00 or crossed day: {w:?}"
+        );
+    }
 }

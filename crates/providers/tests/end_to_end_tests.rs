@@ -278,6 +278,7 @@ fn hardegsen_blade_repair_to_offline_alert_sms_and_three_language_advice() {
             now_epoch_ms: forecast.fetched_at_epoch_ms,
             stale_after_hours: app.stale_after_hours,
             post_window_buffer_hours: app.post_window_buffer_hours,
+            default_working_hours: Some(app.working_hours),
         },
     );
     assert_eq!(report.action, Action::Go);

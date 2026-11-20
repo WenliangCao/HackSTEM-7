@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -199,6 +199,54 @@ pub struct TaskThresholds {
     pub snowfall_cm_h: Option<ThresholdBound>,
 }
 
+/// Local-time operating hours during which a task can be scheduled (`[start_hour, end_hour)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorkingHours {
+    pub start_hour: u8,
+    pub end_hour: u8,
+}
+
+impl WorkingHours {
+    pub const DEFAULT: Self = Self {
+        start_hour: 6,
+        end_hour: 20,
+    };
+    pub const ALL_DAY: Self = Self {
+        start_hour: 0,
+        end_hour: 24,
+    };
+
+    pub const fn new(start_hour: u8, end_hour: u8) -> Self {
+        Self {
+            start_hour,
+            end_hour,
+        }
+    }
+
+    pub const fn is_valid(self) -> bool {
+        self.start_hour < self.end_hour && self.end_hour <= 24
+    }
+
+    pub fn contains_hour(self, local_time: NaiveDateTime) -> bool {
+        let hour = local_time.hour() as u8;
+        hour >= self.start_hour && hour < self.end_hour
+    }
+
+    /// True when `next` immediately follows `prev` inside the same daily working-hours shift.
+    pub fn same_shift(self, prev: NaiveDateTime, next: NaiveDateTime) -> bool {
+        prev.date() == next.date()
+            && next - prev == Duration::hours(1)
+            && self.contains_hour(prev)
+            && self.contains_hour(next)
+    }
+}
+
+impl Default for WorkingHours {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSpec {
     pub id: TaskId,
@@ -207,6 +255,9 @@ pub struct TaskSpec {
     pub name: String,
     /// Minimum consecutive suitable hours. `None` means the full planned period (e.g. SiteAccess).
     pub min_consecutive_hours: Option<usize>,
+    /// Optional per-task operating-hours override. `None` uses the app default (06:00–20:00).
+    #[serde(default)]
+    pub working_hours: Option<WorkingHours>,
     pub thresholds: TaskThresholds,
 }
 
@@ -268,6 +319,21 @@ pub struct MetricCheck {
     pub is_estimated: bool,
 }
 
+/// A factor's worst reading over a forecast interval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FactorReading {
+    pub metric: MetricKind,
+    pub actual: f64,
+    pub warn: f64,
+    pub limit: f64,
+    pub status: MetricStatus,
+    pub is_estimated: bool,
+    pub peak_hour: NaiveDateTime,
+    pub span_start: Option<NaiveDateTime>,
+    pub span_end: Option<NaiveDateTime>,
+    pub ratio_to_limit: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HourEvaluation {
     pub local_time: NaiveDateTime,
@@ -324,6 +390,7 @@ pub struct EvalOptions {
     pub now_epoch_ms: i64,
     pub stale_after_hours: f64,
     pub post_window_buffer_hours: usize,
+    pub default_working_hours: Option<WorkingHours>,
 }
 
 impl EvalOptions {
@@ -332,6 +399,7 @@ impl EvalOptions {
             now_epoch_ms,
             stale_after_hours: 6.0,
             post_window_buffer_hours: 2,
+            default_working_hours: Some(WorkingHours::DEFAULT),
         }
     }
 }
@@ -383,7 +451,7 @@ pub struct WhatIfResult {
     pub summary_facts: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertSeverity {
     Info,

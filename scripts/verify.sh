@@ -53,7 +53,7 @@ write_metrics() { # write_metrics <device> <os> <artifact_bytes> <cold_start_ms>
   "build_seconds": $BUILD_SECONDS,
   "artifact_bytes": $3,
   "launch_ms": $4,
-  "memory_mb": $5,
+  "memory_footprint_mb": $5,
   "screenshots": "$(cd "$OUT" && ls ./*.png | tr '\n' ' ')"
 }
 EOF
@@ -76,15 +76,27 @@ verify_ios() {
   local cold=0 mem=0 appearance shot start pid
   for appearance in light dark; do
     xcrun simctl ui "$udid" appearance "$appearance"
-    for shot in $TABS settings; do
-      local link="$SCHEME?tab=$shot&settings=0"
-      [ "$shot" = settings ] && link="$SCHEME?tab=decision&settings=1"
+    for shot in decision windows windows-7d assistant alerts settings site-sheet task-sheet offline; do
+      local link="$SCHEME?tab=$shot&settings=0&sheet=none&range=24h&offline=0"
+      case "$shot" in
+        windows-7d) link="$SCHEME?tab=windows&settings=0&sheet=none&range=7d&offline=0" ;;
+        settings) link="$SCHEME?tab=decision&settings=1&sheet=none&range=24h&offline=0" ;;
+        site-sheet) link="$SCHEME?tab=decision&settings=0&sheet=site&range=24h&offline=0" ;;
+        task-sheet) link="$SCHEME?tab=decision&settings=0&sheet=task&range=24h&offline=0" ;;
+        offline) link="$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=1" ;;
+      esac
       start=$(now_ms)
       pid=$(SIMCTL_CHILD_FIELDSAFETY_LINK="$link" xcrun simctl launch --terminate-running-process "$udid" "$BUNDLE_ID" | awk '{print $NF}')
       if [ "$appearance$shot" = lightdecision ]; then cold=$(( $(now_ms) - start )); fi
       sleep "$SETTLE"
       xcrun simctl io "$udid" screenshot "$OUT/$appearance-$shot.png" >/dev/null 2>&1
-      if [ "$appearance$shot" = lightdecision ]; then mem=$(( $(ps -o rss= -p "$pid" | tr -d ' ') / 1024 )); fi
+      if [ "$appearance$shot" = lightdecision ]; then
+        mem=$(footprint -f bytes --noCategories -p "$pid" 2>/dev/null | awk '
+          /phys_footprint:/ { print int(($2 + 524288) / 1048576); found=1; exit }
+          /Footprint:/ { for (i=1; i<=NF; i++) if ($i == "Footprint:") { print int(($(i+1) + 524288) / 1048576); found=1; exit } }
+          END { if (!found) print 0 }
+        ')
+      fi
     done
   done
   local os; os=$(xcrun simctl list devices | grep -F "$udid" -B200 | grep -E '^-- iOS' | tail -1 | tr -d '-' | xargs)
@@ -124,12 +136,20 @@ verify_android() {
     if [ "$appearance" = light ]; then cold="${total:-0}"; fi
     sleep 4
     for tab in $TABS; do
-      adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=$tab&settings=0' $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+      adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=$tab&settings=0&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
       adb exec-out screencap -p >"$OUT/$appearance-$tab.png"
     done
-    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=1' $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=windows&settings=0&sheet=none&range=7d&offline=0' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb exec-out screencap -p >"$OUT/$appearance-windows-7d.png"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=1&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
     adb exec-out screencap -p >"$OUT/$appearance-settings.png"
-    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?settings=0' $BUNDLE_ID" >/dev/null
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=site&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb exec-out screencap -p >"$OUT/$appearance-site-sheet.png"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=task&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb exec-out screencap -p >"$OUT/$appearance-task-sheet.png"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=1' -p $BUNDLE_ID" >/dev/null; sleep "$SETTLE"
+    adb exec-out screencap -p >"$OUT/$appearance-offline.png"
+    adb shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
     if [ "$appearance" = light ]; then
       mem=$(adb shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
     fi
@@ -176,14 +196,26 @@ for appearance in light dark; do
   if [ "$appearance" = light ]; then COLD="${TOTAL:-0}"; fi
   sleep 4
   for tab in $TABS; do
-    adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=$tab&settings=0' -p $BUNDLE_ID" >/dev/null
+    adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=$tab&settings=0&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
     sleep "$SETTLE"
     adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-$tab.png"
   done
-  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=1' -p $BUNDLE_ID" >/dev/null
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=windows&settings=0&sheet=none&range=7d&offline=0' -p $BUNDLE_ID" >/dev/null
+  sleep "$SETTLE"
+  adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-windows-7d.png"
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=1&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
   sleep "$SETTLE"
   adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-settings.png"
-  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?settings=0' -p $BUNDLE_ID" >/dev/null
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=site&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
+  sleep "$SETTLE"
+  adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-site-sheet.png"
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=task&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
+  sleep "$SETTLE"
+  adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-task-sheet.png"
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=1' -p $BUNDLE_ID" >/dev/null
+  sleep "$SETTLE"
+  adb -s "$SERIAL" exec-out screencap -p >"$DIR/$appearance-offline.png"
+  adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$SCHEME?tab=decision&settings=0&sheet=none&range=24h&offline=0' -p $BUNDLE_ID" >/dev/null
   if [ "$appearance" = light ]; then
     MEM=$(adb -s "$SERIAL" shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
   fi

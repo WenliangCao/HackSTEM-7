@@ -1,8 +1,13 @@
+use std::time::Duration;
+
 use hackstem_app::state::embedded_translations;
 use hackstem_app::ui::theme::embedded_theme_tokens;
 use hackstem_core::TaskId;
 use hackstem_providers::{WeatherFetchSpec, WeatherProvider, weather::fixture::FixtureProvider};
-use nsh_core::{ViewKind, platform::Os};
+use nsh_core::{
+    ViewKind,
+    platform::{Languages, Locale, LocaleSettings, Os},
+};
 use nsh_engine::{ColorScheme, EngineConfig, Environment, Root};
 use nsh_testing::{Headless, MemoryStorage};
 
@@ -68,69 +73,95 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
         )],
     )?;
     app.wait_for("GO")?;
-    assert!(app.shows("Hardegsen Wind Farm · 51.65°N, 9.83°E"));
+    assert!(app.shows("Hardegsen Wind Farm"));
+    assert!(app.shows("Online · updated 08:00"));
     assert!(
         app.screen()
-            .matches("id:decision-risk-badge >> text:CAUTION")?
+            .matches("id:decision-risk-badge >> text:With caution")?
     );
     assert!(app.shows("08:00 – 14:00"));
     assert!(app.shows("Blade delamination repair"));
-    assert!(app.screen().selected("id:task-blade_delamination_repair")?);
-    assert!(app.screen().matches("id:estimated-lightning-note")?);
+    assert!(app.shows("Today · planned 08:00–16:00"));
+    assert!(app.screen().matches("id:today-timeline")?);
+    assert!(app.shows("Offline advisor · no network needed"));
+    assert!(!app.shows("Offline Deterministic"));
+    assert!(!app.screen().matches("id:guidance-what")?);
+
+    app.press("id:explain-toggle-btn")?;
     assert!(app.screen().matches("id:guidance-what")?);
     assert!(app.screen().matches("id:guidance-why")?);
     assert!(app.screen().matches("id:guidance-who")?);
-    assert!(app.shows("Offline Deterministic"));
     assert!(
         app.screen()
             .texts()
             .iter()
             .any(|text| text.contains("Allow time to reach safety"))
     );
-    assert!(!app.screen().matches("id:stale-cache-note")?);
     Ok(())
 }
 
 #[test]
 fn afternoon_changes_the_decision_and_morning_restores_it() -> Result<(), String> {
     let mut app = start()?;
+    app.press("id:task-context-row")?;
+    app.wait_for("id:task-sheet-close-btn")?;
     app.press("id:plan-afternoon-13-18")?;
-    app.wait_for("DELAY")?;
-    assert!(!app.shows("GO"));
     assert!(app.screen().selected("id:plan-afternoon-13-18")?);
-    assert!(app.shows("03 Dec 13:00 – 18:00"));
-    assert!(app.screen().matches("id:guidance-when-improves")?);
+    app.press("id:task-sheet-close-btn")?;
+    app.wait_for_gone("id:task-sheet-close-btn", Duration::from_secs(2))?;
+    app.wait_for("WAIT")?;
+    assert!(!app.shows("GO"));
+    assert!(app.shows("Today · planned 13:00–18:00"));
+    assert!(
+        app.screen()
+            .matches("id:decision-risk-badge >> text:Starts later")?
+    );
+
+    app.press("id:task-context-row")?;
+    app.wait_for("id:task-sheet-close-btn")?;
     app.press("id:plan-morning-08-12")?;
+    assert!(app.screen().selected("id:plan-morning-08-12")?);
+    app.press("id:task-sheet-close-btn")?;
+    app.wait_for_gone("id:task-sheet-close-btn", Duration::from_secs(2))?;
     app.wait_for("GO")?;
     assert!(app.shows("08:00 – 12:00"));
-    assert!(app.screen().selected("id:plan-morning-08-12")?);
-    assert!(!app.screen().matches("id:guidance-when-improves")?);
     Ok(())
 }
 
 #[test]
-fn task_factors_show_planned_peaks_and_lower_bound_troughs_only() -> Result<(), String> {
+fn task_factors_reflect_recommended_window_without_contradicting_go() -> Result<(), String> {
     let mut app = start()?;
-    assert!(app.shows("Lightning: 32.0% (warn ≥ 2.0%; limit < 5.0%)"));
-    assert!(app.shows("Minimum temperature: 8.5 °C (warn ≤ 7.0 °C; limit > 5.0 °C)"));
+    assert!(app.shows("GO"));
+    assert!(app.shows("08:00 – 14:00"));
+    assert_eq!(app.screen().count("id:task-risk-factors >> text:Unsafe")?, 0);
     assert_eq!(
-        app.screen().count("id:task-risk-factors >> text:Unsafe")?,
-        5
-    );
-    assert!(!app.screen().matches("id:planned-metric-VisibilityMinM")?);
-    assert!(!app.screen().matches("id:planned-metric-SnowfallCmH")?);
-    app.press("id:plan-morning-08-12")?;
-    assert!(app.shows("Lightning: 1.8% (warn ≥ 2.0%; limit < 5.0%)"));
-    assert_eq!(
-        app.screen().count("id:task-risk-factors >> text:Unsafe")?,
+        app.screen()
+            .count("id:task-risk-factors >> text:/Above limit/")?,
         0
     );
+    assert!(app.shows("11.6 m/s"));
+    assert!(app.shows("9.4 m/s"));
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("Finish by 14:00."))
+    );
+    assert!(!app.screen().matches("id:window-metric-VisibilityMinM")?);
+    assert!(!app.screen().matches("id:window-metric-SnowfallCmH")?);
+
+    app.press("id:factors-within-limits-row")?;
+    app.wait_for("id:window-metric-TemperatureMinC")?;
+
+    app.press("id:task-context-row")?;
+    app.wait_for("id:task-sheet-close-btn")?;
+    app.press("id:plan-morning-08-12")?;
     app.press("id:task-crane_operation")?;
-    assert!(app.screen().matches("id:planned-metric-VisibilityMinM")?);
-    assert!(app.screen().matches("id:planned-metric-SnowfallCmH")?);
+    app.press("id:task-sheet-close-btn")?;
+    app.wait_for_gone("id:task-sheet-close-btn", Duration::from_secs(2))?;
     assert!(
         !app.screen()
-            .matches("id:planned-metric-RelativeHumidityPct")?
+            .matches("id:window-metric-RelativeHumidityPct")?
     );
     Ok(())
 }
@@ -138,13 +169,25 @@ fn task_factors_show_planned_peaks_and_lower_bound_troughs_only() -> Result<(), 
 #[test]
 fn all_six_tasks_remain_selectable_and_role_priorities_reorder_live() -> Result<(), String> {
     let mut app = start()?;
+    app.press("id:task-context-row")?;
+    app.wait_for("id:task-sheet-close-btn")?;
     for task in TaskId::ALL {
         let selector = format!("id:task-{}", task.slug());
         app.press(&selector)?;
         assert!(app.screen().selected(&selector)?);
     }
+    app.press("id:task-sheet-close-btn")?;
+    app.wait_for_gone("id:task-sheet-close-btn", Duration::from_secs(2))?;
+
+    app.press("id:open-settings-btn")?;
+    app.wait_for("id:settings-close-btn")?;
     app.press("id:role-manager")?;
     assert!(app.screen().selected("id:role-manager")?);
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+
+    app.press("id:task-context-row")?;
+    app.wait_for("id:task-sheet-close-btn")?;
     assert!(app.screen().selected("id:task-site_access")?);
     let task_ids: Vec<_> = app
         .screen()
@@ -170,62 +213,80 @@ fn all_six_tasks_remain_selectable_and_role_priorities_reorder_live() -> Result<
 }
 
 #[test]
-fn role_switch_replaces_the_strip_with_a_calendar_matrix_and_day_selection() -> Result<(), String> {
+fn windows_segmented_control_switches_between_24h_list_and_7d_grid() -> Result<(), String> {
     let mut app = start()?;
     app.press("id:nav-tab-windows")?;
-    app.wait_for("Next 24 Hours Safety Strip")?;
-    assert!(app.screen().matches("id:hour-safety-strip")?);
-    app.press("id:role-manager")?;
-    app.wait_for("7-Day Work Window Matrix")?;
-    assert!(!app.screen().matches("id:hour-safety-strip")?);
+    app.wait_for("HOUR BY HOUR")?;
+    assert!(app.screen().matches("id:hour-vertical-list")?);
+    assert!(app.shows("Now"));
+    assert!(app.shows("Today"));
+    assert!(app.shows("Tomorrow"));
+
+    app.press("id:windows-seg-7d")?;
+    app.wait_for("7-DAY OUTLOOK · 6-HOUR BLOCKS")?;
+    assert!(!app.screen().matches("id:hour-vertical-list")?);
     assert!(app.screen().matches("id:daily-schedule-matrix")?);
-    assert!(
-        app.screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("Blocking hazard: Lightning"))
-    );
-    assert_eq!(app.screen().count("text:Forecast unavailable")?, 5);
     assert!(app.screen().matches("id:day-2026-12-09")?);
     app.press("id:day-2026-12-04")?;
     assert!(app.screen().selected("id:day-2026-12-04")?);
-    assert!(!app.screen().selected("id:day-2026-12-03")?);
     app.press("id:nav-tab-decision")?;
-    assert!(app.shows("04 Dec 08:00 – 16:00"));
-    assert!(app.screen().selected("id:plan-tomorrow-08-16")?);
+    assert!(app.shows("Tomorrow · planned 08:00–16:00"));
     app.press("id:nav-tab-windows")?;
-    app.press("id:role-technician")?;
-    app.wait_for("Next 24 Hours Safety Strip")?;
+    app.press("id:windows-seg-24h")?;
+    app.wait_for("HOUR BY HOUR")?;
     assert!(!app.screen().matches("id:daily-schedule-matrix")?);
     Ok(())
 }
 
 #[test]
-fn locale_switches_update_decision_labels_without_remounting() -> Result<(), String> {
+fn language_follows_system_by_default_and_manual_settings_override() -> Result<(), String> {
+    let mut de_locale_settings = LocaleSettings::default();
+    de_locale_settings.languages = Languages::one(Locale::parse("de-DE").expect("de-DE"));
+    let mut german_sys = start_with(
+        Environment {
+            os: Os::MacOs,
+            locale_settings: de_locale_settings,
+            ..Environment::default()
+        },
+        Vec::new(),
+    )?;
+    german_sys.wait_for("FREIGABE")?;
+    assert!(german_sys.shows("SICHERES ZEITFENSTER"));
+
     let mut app = start()?;
     app.wait_for("GO")?;
+    app.press("id:open-settings-btn")?;
+    app.wait_for("id:settings-close-btn")?;
+    assert!(app.screen().selected("id:lang-system")?);
     app.press("id:lang-de")?;
-    app.wait_for("FREIGABE")?;
-    assert!(app.shows("Empfohlenes Zeitfenster"));
-    assert!(
-        app.screen()
-            .matches("id:decision-risk-badge >> text:VORSICHT")?
-    );
     assert!(app.screen().selected("id:lang-de")?);
-    assert!(!app.shows("GO"));
-    app.press("id:lang-es")?;
-    app.wait_for("ADELANTE")?;
-    assert!(app.shows("Ventana recomendada"));
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    app.wait_for("FREIGABE")?;
     assert!(
         app.screen()
-            .matches("id:decision-risk-badge >> text:PRECAUCIÓN")?
+            .matches("id:decision-risk-badge >> text:Mit Vorsicht")?
     );
-    assert!(!app.shows("FREIGABE"));
+    assert!(!app.shows("GO"));
+
+    app.press("id:open-settings-btn")?;
+    app.wait_for("id:settings-close-btn")?;
+    app.press("id:lang-es")?;
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    app.wait_for("ADELANTE")?;
+    assert!(
+        app.screen()
+            .matches("id:decision-risk-badge >> text:Con precaución")?
+    );
     app.press("id:nav-tab-windows")?;
-    app.wait_for("Franja de seguridad 24 horas")?;
+    app.wait_for("HORA A HORA")?;
+    app.press("id:open-settings-btn")?;
+    app.wait_for("id:settings-close-btn")?;
     app.press("id:lang-en")?;
-    app.wait_for("Next 24 Hours Safety Strip")?;
-    assert!(app.screen().selected("id:lang-en")?);
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    app.wait_for("HOUR BY HOUR")?;
     Ok(())
 }
 
@@ -236,47 +297,41 @@ fn unsafe_1400_exposes_every_threshold_and_updates_when_another_hour_is_tapped()
     app.press("id:nav-tab-windows")?;
     app.press("id:hour-14")?;
     app.wait_for("id:hour-hazard-inspector")?;
-    assert!(app.shows("2026-12-03 14:00 · Europe/Berlin"));
-    assert!(app.shows("Lightning: 18.0% (warn ≥ 2.0%; limit < 5.0%)"));
-    assert!(app.screen().matches("id:inspector-status >> text:Unsafe")?);
-    assert!(app.screen().selected("id:hour-14")?);
-    assert_eq!(
-        app.screen()
-            .count("id:hour-hazard-inspector >> text:/limit/")?,
-        6
-    );
-    app.press("id:hour-08")?;
-    assert!(app.shows("2026-12-03 08:00 · Europe/Berlin"));
-    assert!(app.shows("Lightning: 1.0% (warn ≥ 2.0%; limit < 5.0%)"));
     assert!(
         app.screen()
-            .matches("id:inspector-status >> text:Suitable")?
+            .matches("id:hour-hazard-inspector >> text:/18 %/")?
+    );
+    assert!(app.screen().selected("id:hour-14")?);
+    app.press("id:hour-08")?;
+    assert!(
+        app.screen()
+            .matches("id:hour-hazard-inspector >> text:/6\\.2 m\\/s/")?
     );
     assert!(!app.screen().selected("id:hour-14")?);
-    app.press("id:site-cycle-btn")?;
+    app.press("id:site-picker-btn")?;
+    app.wait_for("id:site-north_sea")?;
+    app.press("id:site-north_sea")?;
+    app.wait_for_gone("id:site-sheet-close-btn", Duration::from_secs(2))?;
     assert!(!app.screen().matches("id:hour-hazard-inspector")?);
     Ok(())
 }
 
 #[test]
-fn header_cycles_sites_refreshes_and_toggles_cached_offline() -> Result<(), String> {
+fn header_opens_site_sheet_and_shows_offline_banner() -> Result<(), String> {
     let mut app = start()?;
-    app.press("id:site-cycle-btn")?;
-    assert!(app.shows("North Sea Offshore · 54.45°N, 6.60°E"));
-    app.press("id:site-cycle-btn")?;
-    assert!(app.shows("Zaragoza Wind Park · 41.65°N, 0.88°W"));
-    app.press("id:site-cycle-btn")?;
-    assert!(app.shows("Hardegsen Wind Farm · 51.65°N, 9.83°E"));
-    app.press("id:net-status-pill")?;
-    assert!(app.shows("Cached Offline"));
-    assert!(app.screen().matches("id:status-notice")?);
-    app.press("id:refresh-btn")?;
-    assert!(app.shows("Offline mode: showing cached forecast (no network call)"));
-    app.press("id:net-status-pill")?;
-    assert!(app.shows("Online"));
-    assert!(!app.screen().matches("id:status-notice")?);
-    app.press("id:refresh-btn")?;
-    app.wait_for("GO")?;
+    app.press("id:site-picker-btn")?;
+    app.wait_for("text:54.45°N, 6.60°E · Europe/Berlin")?;
+    app.press("id:site-north_sea")?;
+    app.wait_for_gone("id:site-sheet-close-btn", Duration::from_secs(2))?;
+    assert!(app.shows("North Sea Offshore"));
+
+    app.press("id:open-settings-btn")?;
+    app.wait_for("id:settings-offline-switch")?;
+    app.press("id:settings-offline-switch")?;
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    app.wait_for("id:offline-banner")?;
+    assert!(app.shows("Offline · data from 08:00"));
     Ok(())
 }
 
@@ -297,8 +352,6 @@ fn ios_mount_uses_the_native_tab_bar() -> Result<(), String> {
             .any(|node| node.kind == ViewKind::Native)
     );
     assert!(!app.screen().matches("id:nav-tab-windows")?);
-    app.press("id:lang-de")?;
-    app.wait_for("FREIGABE")?;
     Ok(())
 }
 
@@ -316,16 +369,7 @@ fn dark_reduced_motion_mount_keeps_the_decision_and_touch_targets_accessible() -
     )?;
     app.wait_for("GO")?;
     let nodes = app.screen().layout_nodes();
-    for id in [
-        "site-cycle-btn",
-        "open-settings-btn",
-        "refresh-btn",
-        "role-technician",
-        "role-manager",
-        "lang-en",
-        "lang-de",
-        "lang-es",
-    ] {
+    for id in ["site-picker-btn", "open-settings-btn", "task-context-row"] {
         let node = nodes
             .iter()
             .find(|node| node.test_id.as_deref() == Some(id))
@@ -336,7 +380,5 @@ fn dark_reduced_motion_mount_keeps_the_decision_and_touch_targets_accessible() -
             node.bounds.size.height.0
         );
     }
-    app.press("id:plan-afternoon-13-18")?;
-    app.wait_for("DELAY")?;
     Ok(())
 }

@@ -15,8 +15,8 @@ pub use config::{
 };
 pub use model::{
     Action, AdvisorOutput, AlertChannel, AlertSeverity, AssessmentReport, CacheStatus,
-    CautionReason, EvalOptions, ForecastSeries, HourEvaluation, HourlyWeather, LocaleCode,
-    MetricCheck, MetricKind, MetricStatus, ParsedIntent, PlannedPeriod, Priority, RiskLevel, Role,
-    ScheduledAlert, Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound, TimeWindow,
-    WhatIfIntentKind, WhatIfResult,
+    CautionReason, EvalOptions, FactorReading, ForecastSeries, HourEvaluation, HourlyWeather,
+    LocaleCode, MetricCheck, MetricKind, MetricStatus, ParsedIntent, PlannedPeriod, Priority,
+    RiskLevel, Role, ScheduledAlert, Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound,
+    TimeWindow, WhatIfIntentKind, WhatIfResult, WorkingHours,
 };

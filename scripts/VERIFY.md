@@ -14,8 +14,11 @@ Everything goes through the private GitHub repo `origin`.
 
 The output contains:
 
-- `light-*.png`, `dark-*.png`: 10 screenshots.
-- `metrics.json`: device, OS, build seconds, artifact bytes, launch ms, memory MB.
+- `light-*.png`, `dark-*.png`: 18 screenshots (9 screens × light/dark: decision, windows, windows-7d, assistant, alerts, settings, site-sheet, task-sheet, offline).
+- `metrics.json`: device, OS, build seconds, artifact bytes, launch ms, `memory_footprint_mb`.
+  - **Memory methodology (`memory_footprint_mb`)**:
+    - **iOS**: `phys_footprint` in MB via `footprint -f bytes --noCategories -p <pid>` (dirty + compressed app footprint, excluding shared system libraries).
+    - **Android**: `TOTAL PSS` in MB via `dumpsys meminfo <bundle_id>` (proportional share of shared libraries).
 - `build.log`.
 
 Screens are reached through `fieldsafety://open?tab=<name>&settings=<0|1>` (`crates/app/src/deeplink.rs`). On iOS the link arrives at launch as `FIELDSAFETY_LINK`; on Android it arrives as a VIEW intent. Keep this module and the `schemes` entry in `crates/app/nsh.json` when refactoring.

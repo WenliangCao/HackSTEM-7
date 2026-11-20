@@ -14,7 +14,7 @@ hackstem-core = { path = "../core" }
 hackstem-providers = { path = "../providers" }
 log = "0.4"
 nsh-base = "0.6.1"
-nsh-core = "0.6.1"
+nsh-core = { version = "0.6.1", features = ["svg"] }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

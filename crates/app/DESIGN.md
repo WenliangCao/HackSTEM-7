@@ -1,40 +1,54 @@
-# HackSTEM Field Safety Assistant — Design Standards & Motion Inventory
+# HackSTEM Field Safety Assistant — Design Standards & Motion Inventory (v2)
 
 ## Design Thesis & Visual Language
 
 - **Audience**: Wind-farm field technicians (24h immediate safety) and site managers (7d scheduling & compliance) working outdoors in bright light and unreliable connectivity.
-- **Core priority**: Answer *"Can I safely perform this task, at this place, at this time?"* within **3 seconds**. High contrast, crisp tabular numerals (`tabular_nums`), zero decorative weather clutter.
-- **Targets**: Mobile-first (**iOS** primary demo, **Android** secondary, **macOS** 402×874 development preview). Touch targets >= 44pt, body text >= 15–16pt, safe areas respected (`p_safe_area`), keyboard inset respected (`pb_keyboard`).
-- **Token-only colors**: All colors come from `theme.json` via `src/ui/theme.rs` (`theme().*` and custom semantic tokens `safety-go`, `safety-caution`, `safety-nogo`, `offline-accent`). Zero raw hex/rgb literals in views or controls.
+- **Core priority**: Answer *"Can I safely perform this task, at this place, at this time?"* within **3 seconds**. Order on every screen: verdict → why → when → details.
+- **Color discipline**: Safety colours (`go` / `caution` / `no-go`) mean safety only. Brand blue (`primary`) means interaction or selection only. Everything else is neutral grey. No purple offline accent.
+- **Surface separation**: Cards are separated from the `#F4F5F7` / `#0B0F17` canvas by surface background (`#FFFFFF` / `#151B26`), never card outlines. Hairlines (`divider`) appear only inside grouped lists between rows.
+- **Type scale**: Four clear levels — Verdict `48/800`, Screen/Window title `20–32/700`, Body `15`, Caption `12–13` muted grey. All numeric values use `tabular_nums`.
+- **Zero internal jargon**: No raw enum names (`InApp`, `PreArmedOffline`, `Offline Deterministic`, `OpenAiChat`), no `[SAFE-ALERT]` prefix, and no raw byte counts in the UI.
+- **Language default**: Follows device language via `nsh_core::prelude::locale_settings().languages` (first supported subtag among `en` / `de` / `es`, fallback `en`). Manual override persists in `Storage` and lives in Settings.
+- **Targets**: Mobile-first (**iOS 15.0+** primary demo, **Android 8.0 API 26+** secondary, **macOS** 402×874 development preview). Touch targets >= 44pt, safe areas respected (`p_safe_area`), keyboard inset respected (`pb_keyboard`).
+- **Icons & Tab Bar**:
+  - Inline UI icons use a unified Lucide-style 24×24 stroke vector set (`src/ui/icons.rs`), rendered natively via `svg(ImageSrc::svg_markup(...))` with `currentColor`.
+  - **iOS**: Native `UITabBar` (`nsh_core::mobile::tab_bar()`) with SF Symbols (`checkmark.shield`, `calendar.badge.clock`, `sparkles`, `bell` / `bell.badge` when alerts pending).
+  - **Android**: Material 3 bottom NavigationBar rendered natively in NSH Rust with bundled Google Material Symbols vector paths (`verified_user`, `event_available`, `auto_awesome`, `notifications` / `notifications_active`), replacing `android:ic_menu_*` system drawables. *(Note: `nsh 0.6.1`'s `nsh package --target android` only compiles `mipmap-xxxhdpi` and `raw/*.ogg`, not custom `res/drawable/*.xml`, so native SVG vectors inside an NSH Material 3 bar work reliably under plain `nsh package` and `nsh run` without APK patching.)*
 
 ## Semantic Tokens (`theme.json`)
 
 | Role | Light | Dark | Purpose |
 | :--- | :--- | :--- | :--- |
-| `background` / `card` | `#f8fafc` / `#ffffff` | `#0b1120` / `#111827` | High-contrast outdoor light & low-glare dark surfaces |
-| `primary` | `#0f4c81` | `#38bdf8` | Primary interactive action & selected state |
-| `safety-go` / `safety-go-bg` / `safety-go-fg` | `#15803d` / `#dcfce7` / `#14532d` | `#4ade80` / `#052e16` / `#dcfce7` | Action `Go` & `RiskLevel::Low` & OK metric |
-| `safety-caution` / `safety-caution-bg` / `safety-caution-fg` | `#b45309` / `#fef3c7` / `#78350f` | `#fbbf24` / `#451a03` / `#fef3c7` | Action `Delay` & `RiskLevel::Caution` & Warn metric |
-| `safety-nogo` / `safety-nogo-bg` / `safety-nogo-fg` | `#b91c1c` / `#fee2e2` / `#7f1d1d` | `#f87171` / `#450a0a` / `#fee2e2` | Action `NoGo` & `RiskLevel::High` & Exceeded metric |
-| `offline-accent` / `offline-bg` | `#6d28d9` / `#ede9fe` | `#c4b5fd` / `#2e1065` | Cached Offline & SMS Fallback mode badges |
+| `background` (`bg`) / `card` (`surface`) | `#f4f5f7` / `#ffffff` | `#0b0f17` / `#151b26` | Page canvas & borderless cards |
+| `muted` (`surface-2`) / `border` (`divider`) | `#eceef2` / `#e5e7eb` | `#202838` / `#252e3f` | Segmented tracks, gauges, SMS bubble, offline banner, row hairlines |
+| `foreground` / `muted-foreground` / `text-subtle` | `#0b1220` / `#5b6474` / `#8d95a3` | `#f3f6fa` / `#9ca5b5` / `#6e788a` | Primary, secondary, and tertiary text |
+| `primary` (`brand`) / `accent` (`brand-soft`) | `#0f4c81` / `#e3edf7` | `#4da3ff` / `#172b44` | Interactive actions, selection, planned-period marker, "Now" row tint |
+| `button-primary` / `button-primary-foreground` | `#0f4c81` / `#ffffff` | `#1e5aa8` / `#ffffff` | Filled primary buttons and user chat bubbles (WCAG AA ≥ 4.5:1) |
+| `safety-go` / `bar` / `bg` / `fg` | `#15803d` / `#15803d` / `#e6f4ea` / `#15803d` | `#147538` / `#22c55e` / `#102b1b` / `#4ade80` | Action `Go`, safe bars, all-clear icons |
+| `safety-caution` / `bar` / `bg` / `fg` | `#b45309` / `#f59e0b` / `#fdf1e1` / `#b45309` | `#a14c08` / `#f59e0b` / `#2e1e0b` / `#fbbf24` | Action `Wait`, caution bars, warning-margin gauges |
+| `safety-nogo` / `bar` / `bg` / `fg` | `#b91c1c` / `#dc2626` / `#fce8e8` / `#b91c1c` | `#b91c1c` / `#ef4444` / `#331417` / `#f87171` | Action `No-go`, exceeded bars, critical alerts |
+| `switch-track-off` / `switch-thumb` / `scrim` | `#e2e5ea` / `#ffffff` / `#0000003d` | `#323c4e` / `#f3f6fa` / `#00000099` | Switch off track, thumb, bottom-sheet backdrop scrim |
 
 ## App `ui` Layer (`src/ui/`)
 
 Feature screens compose ONLY `src/ui/` controls + NSH layout primitives (`view`, `text`, `scroll`, `virtual_list`, `when`, `each`, `dynamic`):
-- `theme.rs`: Semantic token accessors (`safety_colors`, `offline_colors`, radii)
-- `motion.rs`: Shared duration/easing/scale tokens (`INSTANT_MS = 120`, `FAST_MS = 180`, `BASE_MS = 240`, `SLOW_MS = 320`, `PRESS_SCALE = 0.97`, `reduce_motion` guards)
-- `controls.rs`: `app_button`, `chip_button`, `surface_card`, `status_badge`, `section_title`, `metric_row`, `alert_banner`, `styled_input`, `styled_switch`, `empty_state`
+- `theme.rs`: Semantic token accessors (`go_tone`, `caution_tone`, `nogo_tone`, `brand_tone`, `neutral_tone`, `text_subtle`, `hero_foreground`, `hero_chip_bg`, `primary_button_bg`, `primary_button_fg`, `switch_track_off`, `switch_thumb`, `scrim_color`, `grabber_color`)
+- `icons.rs`: Unified vector SVG library (`Icon`, `icon_view`, `dynamic_icon_view`, `icon_tile`)
+- `motion.rs`: Shared duration/easing/scale tokens (`INSTANT_MS = 120`, `FAST_MS = 180`, `BASE_MS = 240`, `PRESS_SCALE = 0.97`, `enter_fade_up`, `enter_fade_down`, `reduce_motion` guards)
+- `controls.rs`: `app_button`, `chip_button`, `surface_card`, `grouped_card`, `list_divider`, `sheet_grabber`, `segmented_container`, `segmented_option`, `status_badge`, `section_title`, `styled_input`, `styled_switch`, `alert_banner`, `empty_state`
 
 ## Motion Inventory (Required per `nsh-design-guides`)
 
 | Screen / Element | State Change | Tool & Tokens | Reduced Motion |
 | :--- | :--- | :--- | :--- |
 | All buttons & chips (`ui/controls.rs`) | Press / Hover | `transition_transform` + `duration(FAST_MS)` + `active(scale(0.97))`; `hover(opacity(0.92))` | Instant opacity feedback only, no scale |
-| Top bar role / locale / network pills | Selection change | `transition_colors` + `duration(FAST_MS)` | Instant swap |
-| Decision hero card | Action / RiskLevel changes | `transition_colors` + `duration(BASE_MS)` + `motion().entering(FadeInUp)` on initial load | Instant swap |
-| Windows 24h hourly strip & 7d cells | Hour tapped -> hazard inspector panel appears | `transition_colors` (`FAST_MS`) on selected cell; inspector card enters via `FadeInUp` (`BASE_MS`) | Instant appearance |
-| Assistant chat messages | New user question / AI reply arrives | Row enters with `FadeInUp` (`BASE_MS`, 8pt rise); loading text pulses subtly | Instant appearance, static loading text |
-| Alerts pre-armed banner & SMS broadcast | Alert card added / SMS simulated | `FadeInDown` (`BASE_MS`) on new alert/SMS entry | Instant appearance |
-| Settings sheet (`nsh_base::sheet`) | Open / Close | Native sheet detent presentation + backdrop fade (`BASE_MS`) | Instant open/close |
-| Offline simulation switch (`ui/controls.rs`) | Checked / Unchecked | Track color transition (`FAST_MS`), thumb `transition_transform` + `translate_x` (`FAST_MS`) | Instant thumb position |
-| Bottom TabBar | Active tab switch | Native `UITabBar` / Material 3 selection on mobile; `transition_colors` (`FAST_MS`) on desktop fallback | Instant selection |
+| Header site selector & settings gear (`top_bar.rs`) | Tap to open sheet; online ↔ offline dot & slim banner | `transition_colors` (`FAST_MS`); offline banner enters via `enter_fade_down` (`BASE_MS`) | Instant swap, no banner slide |
+| Site / Task / Settings sheets (`nsh_base::sheet`) | Open / Close | Native sheet presentation + backdrop scrim fade (`BASE_MS`) | Instant open/close |
+| Decision hero card (`decision.rs`) | Verdict GO / WAIT / NO-GO changes | Single-colour fill `transition_colors` (`BASE_MS`) + `enter_fade_up` on mount | Instant colour swap |
+| Decision "within limits" & "Explain this decision" rows | Expand / Collapse | Content enters via `enter_fade_up` (`FAST_MS`) | Instant toggle |
+| Pull-to-refresh (`decision`, `windows`, `alerts`) | Pull & release refresh | Native `Scroll::refreshing` / `on_refresh` platform spinner | System spinner |
+| Windows segmented control & 24h / 7d rows (`windows.rs`) | Segment toggle & hour row expand | `transition_colors` (`FAST_MS`); expanded hour detail enters via `enter_fade_up` (`BASE_MS`) | Instant swap |
+| Alerts timeline rows (`alerts.rs`) | Timeline update | Subtle `enter_fade_down` (`BASE_MS`) on mount | Instant appearance |
+| Assistant messages (`assistant.rs`) | New question / verdict-coloured reply | Bubble enters via `enter_fade_up` (`BASE_MS`, 8pt rise) | Instant appearance |
+| Settings offline switch & AI drawer (`settings.rs`) | Switch toggle; AI rows expand | Track/thumb `transition_colors` + `translate_x` (`FAST_MS`); AI form enters via `enter_fade_up` | Instant toggle |
+| Bottom TabBar (`lib.rs`) | Active tab switch | Native `UITabBar` on iOS; Material 3 pill `transition_colors` (`FAST_MS`) + ripple on Android | Instant selection |

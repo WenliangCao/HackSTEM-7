@@ -1,10 +1,12 @@
-use chrono::Duration;
+use std::cmp::Ordering;
+
+use chrono::{Duration, NaiveDateTime};
 
 use crate::cache::compute_cache_status;
 use crate::model::{
-    Action, AssessmentReport, CautionReason, EvalOptions, ForecastSeries, HourEvaluation,
-    HourlyWeather, MetricCheck, MetricKind, MetricStatus, PlannedPeriod, RiskLevel, Role, TaskSpec,
-    TimeWindow,
+    Action, AssessmentReport, CautionReason, EvalOptions, FactorReading, ForecastSeries,
+    HourEvaluation, HourlyWeather, MetricCheck, MetricKind, MetricStatus, PlannedPeriod, RiskLevel,
+    Role, TaskSpec, TimeWindow, WorkingHours,
 };
 
 const METRIC_ORDER: [MetricKind; 9] = [
@@ -92,13 +94,36 @@ pub fn evaluate_hour(hour: &HourlyWeather, task: &TaskSpec) -> HourEvaluation {
     }
 }
 
+/// Resolve the operating hours enforced for `task` under `options`.
+pub const fn effective_working_hours(
+    task: &TaskSpec,
+    options: EvalOptions,
+) -> Option<WorkingHours> {
+    match task.working_hours {
+        Some(hours) => Some(hours),
+        None => options.default_working_hours,
+    }
+}
+
 /// Find all maximal contiguous suitable windows of length >= `min_hours`.
 pub fn find_windows(hours: &[HourEvaluation], min_hours: usize) -> Vec<TimeWindow> {
+    find_windows_within(hours, min_hours, None)
+}
+
+/// Find all maximal contiguous suitable windows of length >= `min_hours`,
+/// optionally restricted to `working_hours` (never crossing shift boundaries).
+pub fn find_windows_within(
+    hours: &[HourEvaluation],
+    min_hours: usize,
+    working_hours: Option<WorkingHours>,
+) -> Vec<TimeWindow> {
     let mut windows = Vec::new();
     let mut start = 0;
 
     while start < hours.len() {
-        if !hours[start].suitable {
+        if !hours[start].suitable
+            || working_hours.is_some_and(|wh| !wh.contains_hour(hours[start].local_time))
+        {
             start += 1;
             continue;
         }
@@ -106,7 +131,10 @@ pub fn find_windows(hours: &[HourEvaluation], min_hours: usize) -> Vec<TimeWindo
         let mut end = start + 1;
         while end < hours.len()
             && hours[end].suitable
-            && hours[end].local_time - hours[end - 1].local_time == Duration::hours(1)
+            && match working_hours {
+                Some(wh) => wh.same_shift(hours[end - 1].local_time, hours[end].local_time),
+                None => hours[end].local_time - hours[end - 1].local_time == Duration::hours(1),
+            }
         {
             end += 1;
         }
@@ -170,8 +198,9 @@ pub fn evaluate(
     let required_hours = task
         .min_consecutive_hours
         .unwrap_or_else(|| planned.duration_hours().max(1));
-    let planned_windows = find_windows(&planned_hours, required_hours);
-    let all_windows_in_horizon = find_windows(&hourly, required_hours);
+    let working_hours = effective_working_hours(task, options);
+    let planned_windows = find_windows_within(&planned_hours, required_hours, working_hours);
+    let all_windows_in_horizon = find_windows_within(&hourly, required_hours, working_hours);
 
     let (action, recommended_window) = if let Some(window) = planned_windows
         .iter()
@@ -243,7 +272,11 @@ pub fn evaluate(
         Action::Delay => recommended_window.as_ref().map(|window| window.start),
         Action::NoGo => hourly
             .iter()
-            .filter(|hour| hour.suitable && hour.local_time > planned.start)
+            .filter(|hour| {
+                hour.suitable
+                    && hour.local_time > planned.start
+                    && working_hours.is_none_or(|wh| wh.contains_hour(hour.local_time))
+            })
             .map(|hour| hour.local_time)
             .min(),
     };
@@ -265,6 +298,162 @@ pub fn evaluate(
         is_stale: cache_status.is_stale,
         uses_estimated_lightning: horizon.iter().any(|hour| hour.lightning_is_estimated),
     }
+}
+
+/// Return the worst conditions inside the recommended window, or the blocking
+/// factors in the planned period if no window qualifies.
+pub fn window_factor_readings(report: &AssessmentReport) -> Vec<FactorReading> {
+    let mut readings = if let Some(window) = &report.recommended_window {
+        factor_readings(
+            hours_between(report, window.start, window.end).filter(|hour| hour.suitable),
+            false,
+        )
+    } else if hours_between(report, report.planned.start, report.planned.end)
+        .next()
+        .is_some()
+    {
+        factor_readings(
+            hours_between(report, report.planned.start, report.planned.end),
+            true,
+        )
+    } else {
+        factor_readings(report.hourly.iter(), true)
+    };
+    readings.sort_by(|left, right| {
+        status_rank(right.status)
+            .cmp(&status_rank(left.status))
+            .then_with(|| right.ratio_to_limit.total_cmp(&left.ratio_to_limit))
+    });
+    readings
+}
+
+/// Return hazards from the end of the recommended window through the planned
+/// end or a four-hour lookahead, whichever is later. With no recommendation,
+/// inspect the planned period instead.
+pub fn post_window_hazards(report: &AssessmentReport) -> Vec<FactorReading> {
+    let (start, end) = report.recommended_window.as_ref().map_or(
+        (report.planned.start, report.planned.end),
+        |window| {
+            let lookahead = window.end.checked_add_signed(Duration::hours(4));
+            (
+                window.end,
+                report
+                    .planned
+                    .end
+                    .max(lookahead.unwrap_or(NaiveDateTime::MAX)),
+            )
+        },
+    );
+    let mut readings = factor_readings(hours_between(report, start, end), true);
+    readings.sort_by(|left, right| {
+        left.span_start
+            .cmp(&right.span_start)
+            .then_with(|| hazard_ratio(right).total_cmp(&hazard_ratio(left)))
+    });
+    readings
+}
+
+fn hours_between(
+    report: &AssessmentReport,
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+) -> impl Iterator<Item = &HourEvaluation> {
+    report
+        .hourly
+        .iter()
+        .filter(move |hour| hour.local_time >= start && hour.local_time < end)
+}
+
+fn factor_readings<'a>(
+    hours: impl Iterator<Item = &'a HourEvaluation>,
+    exceeded_only: bool,
+) -> Vec<FactorReading> {
+    let mut readings: Vec<FactorReading> = Vec::new();
+    for hour in hours {
+        let time = hour.local_time;
+        for check in &hour.checks {
+            if exceeded_only && check.status != MetricStatus::Exceeded {
+                continue;
+            }
+            let reading = FactorReading {
+                metric: check.metric,
+                actual: check.actual,
+                warn: check.warn,
+                limit: check.limit,
+                status: check.status,
+                is_estimated: check.is_estimated,
+                peak_hour: time,
+                span_start: Some(time),
+                span_end: (check.status != MetricStatus::Ok)
+                    .then(|| time.checked_add_signed(Duration::hours(1)))
+                    .flatten(),
+                ratio_to_limit: gauge_ratio(check),
+            };
+            let Some(peak) = readings.iter_mut().find(|peak| peak.metric == check.metric) else {
+                readings.push(reading);
+                continue;
+            };
+            match status_rank(reading.status).cmp(&status_rank(peak.status)) {
+                Ordering::Greater => *peak = reading,
+                Ordering::Less => {}
+                Ordering::Equal => {
+                    let severity = if check.metric.is_lower_bound() {
+                        peak.actual.total_cmp(&reading.actual)
+                    } else {
+                        reading.actual.total_cmp(&peak.actual)
+                    };
+                    let span = (
+                        peak.span_start.min(reading.span_start),
+                        peak.span_end.max(reading.span_end),
+                    );
+                    if severity.is_gt() || (severity.is_eq() && time < peak.peak_hour) {
+                        *peak = reading;
+                    }
+                    if peak.status != MetricStatus::Ok {
+                        (peak.span_start, peak.span_end) = span;
+                    }
+                }
+            }
+        }
+    }
+    readings
+}
+
+fn status_rank(status: MetricStatus) -> u8 {
+    match status {
+        MetricStatus::Ok => 0,
+        MetricStatus::Warn => 1,
+        MetricStatus::Exceeded => 2,
+    }
+}
+
+fn gauge_ratio(check: &MetricCheck) -> f64 {
+    if !check.metric.is_lower_bound() && check.limit > 0.0 {
+        return (check.actual / check.limit).clamp(0.0, 1.0);
+    }
+    let distance = (check.actual - check.limit).abs();
+    let warning_margin = (check.warn - check.limit).abs();
+    match check.status {
+        MetricStatus::Exceeded => 1.0,
+        MetricStatus::Warn => {
+            0.95 - 0.2 * (distance / warning_margin.max(f64::EPSILON)).clamp(0.0, 1.0)
+        }
+        MetricStatus::Ok => 0.7 * warning_margin / distance.max(f64::EPSILON),
+    }
+}
+
+fn hazard_ratio(reading: &FactorReading) -> f64 {
+    let excess = if reading.metric.is_lower_bound() {
+        reading.limit - reading.actual
+    } else {
+        reading.actual - reading.limit
+    };
+    excess
+        / if reading.limit == 0.0 {
+            1.0
+        } else {
+            reading.limit.abs()
+        }
 }
 
 fn ranked_hazards(hours: &[HourEvaluation]) -> Vec<MetricKind> {
