@@ -268,6 +268,21 @@ pub struct MetricCheck {
     pub is_estimated: bool,
 }
 
+/// A factor's worst reading over a forecast interval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FactorReading {
+    pub metric: MetricKind,
+    pub actual: f64,
+    pub warn: f64,
+    pub limit: f64,
+    pub status: MetricStatus,
+    pub is_estimated: bool,
+    pub peak_hour: NaiveDateTime,
+    pub span_start: Option<NaiveDateTime>,
+    pub span_end: Option<NaiveDateTime>,
+    pub ratio_to_limit: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HourEvaluation {
     pub local_time: NaiveDateTime,

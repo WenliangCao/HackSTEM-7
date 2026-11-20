@@ -1,7 +1,9 @@
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use hackstem_core::cache::compute_cache_status;
 use hackstem_core::config::{load_embedded_sites_config, load_embedded_tasks_config};
-use hackstem_core::evaluator::{evaluate, evaluate_hour, find_windows};
+use hackstem_core::evaluator::{
+    evaluate, evaluate_hour, find_windows, post_window_hazards, window_factor_readings,
+};
 use hackstem_core::{
     Action, AssessmentReport, CautionReason, EvalOptions, ForecastSeries, HourlyWeather,
     MetricKind, MetricStatus, PlannedPeriod, RiskLevel, Role, Site, TaskId, TaskSpec,
@@ -944,6 +946,88 @@ fn hardegsen_fixture_allows_morning_work_with_caution_before_the_lightning_spike
             .contains(&CautionReason::DelayedOrSubWindow)
     );
     assert!(report.caution_reasons.iter().any(|reason| matches!(reason, CautionReason::PostWindowHazard { hazard_at, metrics } if *hazard_at == time(6) && metrics.contains(&MetricKind::LightningProbabilityPct))));
+}
+
+#[test]
+fn go_verdict_window_factors_are_never_exceeded_even_when_planned_period_has_later_hazards() {
+    let mut forecast = forecast(11);
+    for hour in &mut forecast.hours[4..6] {
+        hour.wind_speed_ms = 9.4;
+        hour.wind_gust_ms = 11.0;
+    }
+    for hour in &mut forecast.hours[6..8] {
+        hour.wind_speed_ms = 11.0;
+        hour.wind_gust_ms = 17.5;
+        hour.lightning_probability_pct = 32.0;
+    }
+    forecast.hours[6].lightning_probability_pct = 30.0;
+    forecast.hours[7].lightning_is_estimated = true;
+    forecast.hours[10].precipitation_mm_h = 8.0;
+
+    let report = assess(&forecast, &task(TaskId::BladeDelaminationRepair), 0, 8);
+    assert_eq!(report.action, Action::Go);
+    assert_eq!(report.risk_level, RiskLevel::Caution);
+    let window = report.recommended_window.as_ref().expect("safe window");
+    assert_eq!((window.start, window.end), (time(0), time(6)));
+
+    let factors = window_factor_readings(&report);
+    assert!(
+        factors
+            .iter()
+            .all(|reading| reading.status != MetricStatus::Exceeded)
+    );
+    for (reading, metric, actual) in [
+        (&factors[0], MetricKind::WindSpeedMs, 9.4),
+        (&factors[1], MetricKind::WindGustMs, 11.0),
+    ] {
+        assert_eq!(reading.metric, metric);
+        assert_eq!(reading.status, MetricStatus::Warn);
+        assert_eq!(reading.actual, actual);
+        assert_eq!(reading.peak_hour, time(4));
+        assert_eq!(reading.span_start, Some(time(4)));
+        assert_eq!(reading.span_end, Some(time(6)));
+    }
+
+    let hazards = post_window_hazards(&report);
+    assert_eq!(hazards.len(), 3);
+    assert_eq!(hazards[0].metric, MetricKind::LightningProbabilityPct);
+    assert_eq!(hazards[0].actual, 32.0);
+    assert_eq!(hazards[0].peak_hour, time(7));
+    assert!(hazards[0].is_estimated);
+    assert_eq!(hazards[1].metric, MetricKind::WindGustMs);
+    assert_eq!(hazards[1].actual, 17.5);
+    for hazard in hazards {
+        assert_eq!(hazard.status, MetricStatus::Exceeded);
+        assert_eq!(hazard.span_start, Some(time(6)));
+        assert_eq!(hazard.span_end, Some(time(8)));
+    }
+}
+
+#[test]
+fn nogo_verdict_factors_reflect_planned_exceeded_hazards() {
+    let mut forecast = forecast(10);
+    for hour in &mut forecast.hours {
+        hour.temperature_2m_c = 4.0;
+    }
+    forecast.hours[3].temperature_2m_c = -2.0;
+    forecast.hours[8].temperature_2m_c = -10.0;
+    let task = metric_task(
+        MetricKind::TemperatureMinC,
+        ThresholdBound::new(5.0, Some(7.0)),
+    );
+    let report = assess(&forecast, &task, 0, 8);
+    assert_eq!(report.action, Action::NoGo);
+    let readings = window_factor_readings(&report);
+    assert_eq!(readings.len(), 1);
+    let reading = &readings[0];
+    assert_eq!(reading.status, MetricStatus::Exceeded);
+    assert_eq!(reading.metric, MetricKind::TemperatureMinC);
+    assert_eq!(reading.actual, -2.0);
+    assert_eq!(reading.ratio_to_limit, 1.0);
+    assert_eq!(reading.peak_hour, time(3));
+    assert_eq!(reading.span_start, Some(time(0)));
+    assert_eq!(reading.span_end, Some(time(8)));
+    assert_eq!(post_window_hazards(&report), readings);
 }
 
 #[test]
