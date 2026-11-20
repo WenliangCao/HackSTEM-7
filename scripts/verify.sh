@@ -158,8 +158,8 @@ verify_android_remote() {
   ssh "$host" "rm -rf '$remote_dir' && mkdir -p '$remote_dir'"
   scp -q "$apk" "$host:$remote_dir/FieldSafety.apk"
 
-  local info
-  info=$(ssh "$host" bash -s -- "$serial" "$remote_dir" "$BUNDLE_ID" "$SCHEME" "$SETTLE" "$TABS" <<'REMOTE_EOF'
+  ssh "$host" "cat > '$remote_dir/run.sh'" <<'REMOTE_EOF'
+#!/usr/bin/env bash
 set -euo pipefail
 SERIAL="$1"; DIR="$2"; BUNDLE_ID="$3"; SCHEME="$4"; SETTLE="$5"; TABS="$6"
 adb connect "$SERIAL" >/dev/null 2>&1 || true
@@ -192,7 +192,8 @@ MODEL=$(adb -s "$SERIAL" shell getprop ro.product.model | tr -d '\r')
 OS="Android $(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r') (API $(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r'))"
 printf '%s\t%s\t%s\t%s\n' "${MODEL:-redroid}" "$OS" "${COLD:-0}" "${MEM:-0}"
 REMOTE_EOF
-)
+  local info
+  info=$(ssh "$host" bash "$remote_dir/run.sh" "$serial" "$remote_dir" "$BUNDLE_ID" "$SCHEME" "$SETTLE" "$TABS")
   scp -q "$host:$remote_dir/"*.png "$OUT/"
   ssh "$host" "rm -rf '$remote_dir'" >/dev/null 2>&1 || true
 
