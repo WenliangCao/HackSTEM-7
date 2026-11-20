@@ -1,0 +1,590 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hackstem_app::App;
+use hackstem_app::state::{AppStore, embedded_translations};
+use hackstem_app::ui::controls::{ButtonVariant, app_button};
+use hackstem_app::ui::theme::embedded_theme_tokens;
+use hackstem_app::views::{
+    alerts::alerts_view, assistant::assistant_view, settings::settings_sheet,
+};
+use hackstem_core::Role;
+use hackstem_providers::{AiConfig, AiProtocolKind};
+use nsh_core::Checked;
+use nsh_core::platform::{HttpBody, Os};
+use nsh_core::prelude::*;
+use nsh_engine::{ColorScheme, EngineConfig, Environment, Root};
+use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubReply, StubResponse, StubRoute};
+use serde_json::{Value, json};
+
+const OFFLINE_KEY: &str = "hackstem.offline_mode.v1";
+const AI_KEY: &str = "hackstem.ai_config.v1";
+const PROVIDER_KEY: &str = "hackstem.weather_provider.v1";
+const AI_URL: &str = "https://cloud.example.invalid/v1";
+const CLOUD_EXPLANATION: &str = "The deterministic core found the earliest suitable window. Recheck conditions before starting.";
+
+#[component]
+fn SettingsHarness() -> impl IntoElement {
+    let store = AppStore::new();
+    provide_context(store);
+    view()
+        .flex_1()
+        .child(
+            app_button("Open settings", ButtonVariant::Secondary, move || {
+                store.settings_open.set(true);
+            })
+            .test_id("open-settings"),
+        )
+        .child(assistant_view())
+        .child(settings_sheet())
+}
+
+#[component]
+fn InitiallyOpenSettingsHarness() -> impl IntoElement {
+    let store = AppStore::new();
+    store.settings_open.set(true);
+    provide_context(store);
+    view().flex_1().child(settings_sheet())
+}
+
+#[component]
+fn AlertsHarness() -> impl IntoElement {
+    let store = AppStore::new();
+    provide_context(store);
+    store.alerts_timeline.update(|timeline| {
+        let mut other_role = timeline.first().expect("fixture alert").clone();
+        other_role.id = "manager-only".to_owned();
+        other_role.role = Role::SiteManager;
+        other_role.headline = "Manager-only alert".to_owned();
+        timeline.push(other_role);
+    });
+    view()
+        .flex_1()
+        .child(app_button(
+            "Age cache",
+            ButtonVariant::Secondary,
+            move || {
+                store.cache_status.update(|status| {
+                    status.age_hours = 9.5;
+                    status.is_stale = true;
+                    status.remaining_horizon_hours = 12;
+                });
+                store.cache_bytes.set(512);
+            },
+        ))
+        .child(app_button(
+            "Clear timeline",
+            ButtonVariant::Secondary,
+            move || {
+                store.alerts_timeline.set(Vec::new());
+            },
+        ))
+        .child(alerts_view())
+}
+
+fn storage(offline: bool) -> Arc<MemoryStorage> {
+    MemoryStorage::new([(
+        OFFLINE_KEY.to_owned(),
+        if offline { "1" } else { "0" }.to_owned(),
+    )])
+}
+
+fn start<ComponentType: Component<Props = ()>>(
+    storage: Arc<MemoryStorage>,
+    network: Arc<StubNetwork>,
+) -> Result<Headless, String> {
+    let root = Root::of::<ComponentType>()
+        .tokens(embedded_theme_tokens())
+        .translations(embedded_translations());
+    let mut app = Headless::start(EngineConfig {
+        environment: Environment {
+            os: Os::MacOs,
+            reduce_motion: true,
+            ..Environment::default()
+        },
+        storage: Some(storage),
+        network: Some(network),
+        ..EngineConfig::new(root)
+    })
+    .map_err(|error| error.to_string())?;
+    app.first_render()?;
+    Ok(app)
+}
+
+fn no_network() -> Arc<StubNetwork> {
+    Arc::new(StubNetwork::default())
+}
+
+fn response(body: Value) -> StubResponse {
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body = body.to_string().into_bytes();
+    response
+}
+
+fn ai_config() -> AiConfig {
+    AiConfig {
+        protocol: AiProtocolKind::OpenAiChat,
+        base_url: AI_URL.to_owned(),
+        api_key: "test-key".to_owned(),
+        model: "test-model".to_owned(),
+        timeout_secs: 20,
+    }
+}
+
+fn cloud_storage() -> Arc<MemoryStorage> {
+    MemoryStorage::new([
+        (OFFLINE_KEY.to_owned(), "0".to_owned()),
+        (
+            AI_KEY.to_owned(),
+            serde_json::to_string(&ai_config()).expect("AI config JSON"),
+        ),
+    ])
+}
+
+fn request_json(body: &HttpBody) -> Value {
+    match body {
+        HttpBody::Bytes(bytes) => serde_json::from_slice(bytes).expect("JSON request"),
+        _ => panic!("expected a buffered JSON request"),
+    }
+}
+
+fn cloud_network() -> Arc<StubNetwork> {
+    Arc::new(StubNetwork::new([(
+        format!("POST {AI_URL}/chat/completions"),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let body = request_json(&request.body);
+            let system = body["messages"][0]["content"]
+                .as_str()
+                .expect("system prompt");
+            let content = if system.starts_with("Extract the user's") {
+                json!({
+                    "intent": "earliest_window",
+                    "task": "blade_delamination_repair",
+                    "site": "hardegsen",
+                    "target_day": null,
+                    "second_task": null
+                })
+                .to_string()
+            } else if system == "Respond with OK only." {
+                "OK".to_owned()
+            } else {
+                CLOUD_EXPLANATION.to_owned()
+            };
+            reply.send(response(
+                json!({"choices": [{"message": {"content": content}}]}),
+            ));
+        })),
+    )]))
+}
+
+fn weather_network() -> Arc<StubNetwork> {
+    Arc::new(StubNetwork::new([(
+        "GET https://api.open-meteo.com/*".to_owned(),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let hourly = if request.url.contains("lightning_potential") {
+                json!({"time": ["2026-12-03T08:00", "2026-12-03T09:00", "2026-12-03T10:00"], "lightning_potential": [0.0, 0.0, 0.0]})
+            } else {
+                json!({
+                    "time": ["2026-12-03T08:00", "2026-12-03T09:00", "2026-12-03T10:00"],
+                    "wind_speed_10m": [3.0, 3.0, 3.0],
+                    "wind_gusts_10m": [4.0, 4.0, 4.0],
+                    "precipitation": [0.0, 0.0, 0.0],
+                    "temperature_2m": [12.0, 12.0, 12.0],
+                    "relative_humidity_2m": [70.0, 70.0, 70.0]
+                })
+            };
+            reply.send(response(
+                json!({"utc_offset_seconds": 3600, "hourly": hourly}),
+            ));
+        })),
+    )]))
+}
+
+fn replace(app: &mut Headless, selector: &str, value: &str) -> Result<(), String> {
+    app.clear(selector)?;
+    app.type_text(selector, value)
+}
+
+fn open_settings(app: &mut Headless) -> Result<(), String> {
+    app.press("id:open-settings")?;
+    app.wait_for("id:settings-close-btn")
+}
+
+#[test]
+fn assistant_chips_show_grounded_offline_answers() -> Result<(), String> {
+    let network = no_network();
+    let mut app = start::<App>(storage(true), network.clone())?;
+    app.press("id:nav-tab-assistant")?;
+    app.wait_for("text:Choose a what-if question above or ask about your current task.")?;
+
+    app.press("id:chip-move-tomorrow")?;
+    app.wait_for("text:/^Rescheduling:/")?;
+    assert_eq!(app.screen().count("text:Move to tomorrow?")?, 2);
+    app.press("id:chip-two-tasks")?;
+    app.wait_for("text:/^Both tasks/")?;
+    assert_eq!(app.screen().count("text:Two tasks tomorrow?")?, 2);
+    app.press("id:chip-earliest")?;
+    app.wait_for("text:/^Earliest suitable window found/")?;
+    assert_eq!(app.screen().count("text:Earliest safe window?")?, 2);
+    app.wait_for("text:/Schedule the task in this window/")?;
+    assert_eq!(app.screen().count("text:Offline Deterministic")?, 3);
+    assert!(!app.shows("Choose a what-if question above or ask about your current task."));
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn assistant_freeform_sends_by_button_and_enter_and_clears_the_draft() -> Result<(), String> {
+    let mut app = start::<App>(storage(true), no_network())?;
+    app.press("id:nav-tab-assistant")?;
+    assert!(!app.screen().enabled("id:assistant-send-btn")?);
+    app.type_text("id:assistant-input", "Can I move this to tomorrow?")?;
+    app.press("id:assistant-send-btn")?;
+    app.wait_for("text:Can I move this to tomorrow?")?;
+    app.wait_for("text:/^Rescheduling:/")?;
+    assert_eq!(app.screen().input_text("id:assistant-input")?, Some(""));
+    app.type_text("id:assistant-input", "Find the earliest safe window")?;
+    app.submit("id:assistant-input")?;
+    app.wait_for("text:/^Earliest suitable window found/")?;
+    assert_eq!(app.screen().input_text("id:assistant-input")?, Some(""));
+    assert_eq!(app.screen().count("text:Offline Deterministic")?, 2);
+    app.type_text("id:assistant-input", "   ")?;
+    app.submit("id:assistant-input")?;
+    assert_eq!(app.screen().count("text:Offline Deterministic")?, 2);
+    Ok(())
+}
+
+#[test]
+fn assistant_cloud_freeform_parses_intent_then_explains_core_facts() -> Result<(), String> {
+    let network = cloud_network();
+    let mut app = start::<App>(cloud_storage(), network.clone())?;
+    app.press("id:nav-tab-assistant")?;
+    app.type_text("id:assistant-input", "When can the crew safely start?")?;
+    app.submit("id:assistant-input")?;
+    app.wait_for(CLOUD_EXPLANATION)?;
+    app.wait_for("text:test-model (OpenAiChat)")?;
+    let requests = network.requests();
+    assert_eq!(requests.len(), 2);
+    let intent = request_json(&requests[0].body);
+    assert_eq!(intent["response_format"]["type"], "json_object");
+    let explanation = request_json(&requests[1].body);
+    let facts: Value = serde_json::from_str(
+        explanation["messages"][1]["content"]
+            .as_str()
+            .expect("facts prompt"),
+    )
+    .expect("facts JSON");
+    assert_eq!(facts["primary_report"]["site"]["id"], "hardegsen");
+    assert_eq!(facts["primary_report"]["task"], "blade_delamination_repair");
+    assert!(facts["primary_report"]["recommended_window"].is_object());
+    assert!(!app.screen().matches("id:assistant-loading")?);
+    Ok(())
+}
+
+#[test]
+fn assistant_cloud_failure_falls_back_without_losing_the_question() -> Result<(), String> {
+    let mut app = start::<App>(cloud_storage(), no_network())?;
+    app.press("id:nav-tab-assistant")?;
+    app.type_text("id:assistant-input", "Earliest safe window please")?;
+    app.press("id:assistant-send-btn")?;
+    app.wait_for("text:/^Earliest suitable window found/")?;
+    app.wait_for("text:Earliest safe window please")?;
+    assert!(!app.screen().matches("id:assistant-loading")?);
+    Ok(())
+}
+
+#[test]
+fn assistant_shows_loading_and_blocks_duplicate_submissions_during_both_cloud_steps()
+-> Result<(), String> {
+    let pending: Arc<Mutex<Vec<StubReply>>> = Arc::new(Mutex::new(Vec::new()));
+    let handoff = pending.clone();
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {AI_URL}/chat/completions"),
+        StubRoute::Handler(Arc::new(move |_, reply| {
+            handoff.lock().expect("pending replies").push(reply);
+        })),
+    )]));
+    let mut app = start::<App>(cloud_storage(), network.clone())?;
+    app.press("id:nav-tab-assistant")?;
+    app.wait_for("text:/^Hardegsen.*test-model/")?;
+    app.type_text("id:assistant-input", "Earliest safe window please")?;
+    app.press("id:assistant-send-btn")?;
+    app.wait_for("id:assistant-loading")?;
+    assert!(!app.screen().enabled("id:assistant-send-btn")?);
+    assert!(!app.screen().enabled("id:chip-earliest")?);
+    assert!(!app.screen().enabled("id:chip-move-tomorrow")?);
+    assert!(!app.screen().enabled("id:chip-two-tasks")?);
+    app.submit("id:assistant-input")?;
+    assert_eq!(network.requests().len(), 1);
+    let intent = json!({"intent": "earliest_window", "task": "blade_delamination_repair", "site": "hardegsen", "target_day": null, "second_task": null});
+    pending
+        .lock()
+        .expect("pending replies")
+        .pop()
+        .expect("intent reply")
+        .send(response(
+            json!({"choices": [{"message": {"content": intent.to_string()}}]}),
+        ));
+    app.wait_until("explanation request", Duration::from_secs(2), |_| {
+        network.requests().len() == 2
+    })?;
+    app.wait_for("id:assistant-loading")?;
+    assert!(!app.screen().enabled("id:assistant-send-btn")?);
+    pending
+        .lock()
+        .expect("pending replies")
+        .pop()
+        .expect("explanation reply")
+        .send(response(
+            json!({"choices": [{"message": {"content": CLOUD_EXPLANATION}}]}),
+        ));
+    app.wait_for(CLOUD_EXPLANATION)?;
+    assert!(!app.screen().matches("id:assistant-loading")?);
+    assert!(app.screen().enabled("id:chip-earliest")?);
+    Ok(())
+}
+
+#[test]
+fn alerts_show_cache_horizon_timeline_and_bounded_sms_and_dispatches() -> Result<(), String> {
+    let mut app = start::<App>(storage(true), no_network())?;
+    app.press("id:nav-tab-alerts")?;
+    app.wait_for("text:Cached Offline")?;
+    app.wait_for(r"text:/^Serialized cache: .* KB \([1-9][0-9]* bytes\)$/")?;
+    app.wait_for("text:/^Remaining offline evaluation horizon: [1-9][0-9]* h$/")?;
+    app.wait_for("text:Fresh forecast")?;
+    app.wait_for("text:PreArmedOffline")?;
+    app.wait_for("text:InApp")?;
+    app.wait_for("text:Critical")?;
+    app.wait_for("text:13:00")?;
+    app.wait_for("text:/^Based on cached forecast/")?;
+    app.wait_for("In production, SMS/broadcast runs server-side using the same core crate.")?;
+    let payload = app
+        .screen()
+        .texts()
+        .into_iter()
+        .find(|text| text.starts_with("[SAFE-ALERT]"))
+        .expect("SMS preview")
+        .to_owned();
+    assert!(payload.chars().count() <= 160);
+    app.wait_for(&format!("text:{}/160 chars", payload.chars().count()))?;
+    app.press("id:alerts-sim-sms-btn")?;
+    app.wait_for("text:/^Simulated dispatch ·/")?;
+    assert_eq!(app.screen().count("text:/^Simulated dispatch ·/")?, 1);
+    app.press("id:alerts-sim-sms-btn")?;
+    assert_eq!(app.screen().count("text:/^Simulated dispatch ·/")?, 2);
+    assert_eq!(app.screen().count(&format!("text:{payload}"))?, 3);
+    Ok(())
+}
+
+#[test]
+fn alerts_notification_action_reports_dispatch_result() -> Result<(), String> {
+    let mut app = start::<App>(storage(true), no_network())?;
+    app.press("id:nav-tab-alerts")?;
+    assert!(!app.screen().matches("id:alerts-notif-status")?);
+    app.press("id:alerts-test-notif-btn")?;
+    app.wait_for("text:/^Permission: .*Dispatched:/")?;
+    Ok(())
+}
+
+#[test]
+fn alerts_filter_other_roles_react_to_staleness_and_show_empty_timeline() -> Result<(), String> {
+    let mut app = start::<AlertsHarness>(storage(false), no_network())?;
+    app.wait_for("text:Online")?;
+    assert!(!app.shows("Manager-only alert"));
+    app.press("Age cache")?;
+    app.wait_for("text:Stale forecast")?;
+    app.wait_for("text:Cache age: 9.5 h")?;
+    app.wait_for("text:Remaining offline evaluation horizon: 12 h")?;
+    app.wait_for("text:Serialized cache: 0.5 KB (512 bytes)")?;
+    app.press("Clear timeline")?;
+    app.wait_for("No active alerts for current plan.")?;
+    assert!(!app.shows("PreArmedOffline"));
+    Ok(())
+}
+
+#[test]
+fn settings_sheet_opens_clicks_closes_and_persists_offline_mode() -> Result<(), String> {
+    let storage = storage(false);
+    let mut app = start::<SettingsHarness>(storage.clone(), no_network())?;
+    assert!(!app.screen().matches("id:settings-close-btn")?);
+    open_settings(&mut app)?;
+    app.press("id:settings-offline-switch")?;
+    assert_eq!(storage.entries()[OFFLINE_KEY], "1");
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-offline-switch")?
+            .checked,
+        Some(Checked::True)
+    );
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    drop(app);
+    let mut restored = start::<SettingsHarness>(storage.clone(), no_network())?;
+    open_settings(&mut restored)?;
+    assert_eq!(
+        restored
+            .screen()
+            .accessibility_state("id:settings-offline-switch")?
+            .checked,
+        Some(Checked::True)
+    );
+    restored.press("id:settings-offline-switch")?;
+    assert_eq!(storage.entries()[OFFLINE_KEY], "0");
+    restored.press_key("escape")?;
+    restored.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn settings_sheet_is_interactive_when_initially_open() -> Result<(), String> {
+    let storage = storage(false);
+    let mut app = start::<InitiallyOpenSettingsHarness>(storage.clone(), no_network())?;
+    app.wait_for("id:settings-offline-switch")?;
+    app.press("id:settings-offline-switch")?;
+    assert_eq!(storage.entries()[OFFLINE_KEY], "1");
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result<(), String> {
+    let storage = storage(false);
+    let network = weather_network();
+    let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
+    open_settings(&mut app)?;
+    app.press("id:provider-open-meteo")?;
+    app.wait_until("weather requests complete", Duration::from_secs(3), |_| {
+        storage
+            .entries()
+            .contains_key("hackstem.forecast.v1.hardegsen")
+    })?;
+    assert_eq!(storage.entries()[PROVIDER_KEY], "open_meteo");
+    assert!(app.screen().selected("id:provider-open-meteo")?);
+    let saved: Value = serde_json::from_str(&storage.entries()["hackstem.forecast.v1.hardegsen"])
+        .expect("cached forecast");
+    assert_eq!(saved["source"], "open_meteo");
+    assert_eq!(saved["hours"][0]["wind_speed_ms"], 3.0);
+    assert_eq!(network.requests().len(), 2);
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|request| request.url.contains("wind_speed_unit=ms"))
+    );
+    app.press("id:provider-fixture")?;
+    assert_eq!(storage.entries()[PROVIDER_KEY], "fixture");
+    assert!(app.screen().selected("id:provider-fixture")?);
+    app.press("id:provider-mwe")?;
+    assert_eq!(storage.entries()[PROVIDER_KEY], "my_weather_energy");
+    assert!(app.screen().selected("id:provider-mwe")?);
+    Ok(())
+}
+
+#[test]
+fn settings_saves_cloud_configuration_tests_connection_and_restores_form() -> Result<(), String> {
+    let storage = storage(false);
+    let network = cloud_network();
+    let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
+    open_settings(&mut app)?;
+    app.press("id:ai-proto-openai-chat")?;
+    replace(&mut app, "id:ai-url-input", AI_URL)?;
+    replace(&mut app, "id:ai-key-input", "test-key")?;
+    replace(&mut app, "id:ai-model-input", "test-model")?;
+    app.press("id:ai-save-btn")?;
+    app.wait_for("AI configuration saved")?;
+    let config: AiConfig =
+        serde_json::from_str(&storage.entries()[AI_KEY]).expect("saved AI configuration");
+    assert_eq!(config, ai_config());
+    app.press("id:ai-test-btn")?;
+    app.wait_for("text:Connected: OK")?;
+    assert_eq!(network.requests().len(), 2);
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    open_settings(&mut app)?;
+    assert!(app.screen().selected("id:ai-proto-openai-chat")?);
+    assert_eq!(app.screen().input_text("id:ai-url-input")?, Some(AI_URL));
+    assert_eq!(
+        app.screen().input_text("id:ai-model-input")?,
+        Some("test-model")
+    );
+    Ok(())
+}
+
+#[test]
+fn settings_all_ai_protocol_choices_are_selectable_and_saved() -> Result<(), String> {
+    let storage = storage(true);
+    let mut app = start::<SettingsHarness>(storage.clone(), no_network())?;
+    open_settings(&mut app)?;
+    for (selector, protocol) in [
+        (
+            "id:ai-proto-openai-responses",
+            AiProtocolKind::OpenAiResponses,
+        ),
+        ("id:ai-proto-anthropic", AiProtocolKind::Anthropic),
+        ("id:ai-proto-gemini", AiProtocolKind::Gemini),
+        ("id:ai-proto-offline", AiProtocolKind::Offline),
+    ] {
+        app.press(selector)?;
+        assert!(app.screen().selected(selector)?);
+        app.press("id:ai-save-btn")?;
+        let saved: AiConfig =
+            serde_json::from_str(&storage.entries()[AI_KEY]).expect("saved configuration");
+        assert_eq!(saved.protocol, protocol);
+    }
+    app.press("id:ai-test-btn")?;
+    app.wait_for("Offline mode active: disable offline mode to test cloud AI")?;
+    app.press("id:settings-offline-switch")?;
+    app.press("id:ai-test-btn")?;
+    app.wait_for("Offline Deterministic engine active (no cloud call needed)")?;
+    Ok(())
+}
+
+#[test]
+fn settings_custom_coordinates_validate_without_panics_then_apply() -> Result<(), String> {
+    let mut app = start::<SettingsHarness>(storage(true), no_network())?;
+    open_settings(&mut app)?;
+    replace(&mut app, "id:custom-site-name-input", "Test wind farm")?;
+    for invalid in ["not-a-number", "NaN", "inf", "91"] {
+        replace(&mut app, "id:custom-site-lat-input", invalid)?;
+        app.press("id:custom-site-apply-btn")?;
+        app.wait_for("Enter a valid latitude (−90 to 90) and longitude (−180 to 180).")?;
+    }
+    replace(&mut app, "id:custom-site-lat-input", "52.5")?;
+    replace(&mut app, "id:custom-site-lon-input", "181")?;
+    app.press("id:custom-site-apply-btn")?;
+    app.wait_for("Enter a valid latitude (−90 to 90) and longitude (−180 to 180).")?;
+    replace(&mut app, "id:custom-site-lon-input", "13.4")?;
+    replace(&mut app, "id:custom-site-timezone-input", "Europe/Berlin")?;
+    app.press("id:custom-site-apply-btn")?;
+    app.wait_for("text:Coordinates applied: Test wind farm (52.5000, 13.4000) · Europe/Berlin")?;
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    app.wait_for("text:/^Test wind farm ·/")?;
+    open_settings(&mut app)?;
+    assert_eq!(
+        app.screen().input_text("id:custom-site-lat-input")?,
+        Some("52.5")
+    );
+    assert_eq!(
+        app.screen().input_text("id:custom-site-lon-input")?,
+        Some("13.4")
+    );
+    Ok(())
+}
+
+#[test]
+fn settings_remain_interactive_in_dark_mode_with_larger_text() -> Result<(), String> {
+    let mut app = start::<SettingsHarness>(storage(true), no_network())?;
+    app.set_environment("dark appearance and larger text", |environment| {
+        environment.color_scheme = ColorScheme::Dark;
+        environment.font_scale = 1.3;
+    })?;
+    open_settings(&mut app)?;
+    app.press("id:ai-proto-gemini")?;
+    assert!(app.screen().selected("id:ai-proto-gemini")?);
+    app.press("id:settings-close-btn")?;
+    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    Ok(())
+}
