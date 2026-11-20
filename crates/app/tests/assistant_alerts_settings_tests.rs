@@ -6,7 +6,10 @@ use hackstem_app::state::{AppStore, embedded_translations};
 use hackstem_app::ui::controls::{ButtonVariant, app_button};
 use hackstem_app::ui::theme::embedded_theme_tokens;
 use hackstem_app::views::{
-    alerts::alerts_view, assistant::assistant_view, settings::settings_sheet,
+    alerts::alerts_view,
+    assistant::assistant_view,
+    settings::settings_sheet,
+    top_bar::{site_picker_sheet, top_bar},
 };
 use hackstem_core::Role;
 use hackstem_providers::{AiConfig, AiProtocolKind};
@@ -29,6 +32,7 @@ fn SettingsHarness() -> impl IntoElement {
     provide_context(store);
     view()
         .flex_1()
+        .child(top_bar())
         .child(
             app_button("Open settings", ButtonVariant::Secondary, move || {
                 store.settings_open.set(true);
@@ -36,6 +40,7 @@ fn SettingsHarness() -> impl IntoElement {
             .test_id("open-settings"),
         )
         .child(assistant_view())
+        .child(site_picker_sheet())
         .child(settings_sheet())
 }
 
@@ -216,7 +221,7 @@ fn assistant_chips_show_grounded_offline_answers() -> Result<(), String> {
     let network = no_network();
     let mut app = start::<App>(storage(true), network.clone())?;
     app.press("id:nav-tab-assistant")?;
-    app.wait_for("text:Choose a what-if question above or ask about your current task.")?;
+    app.wait_for("text:Choose a question below or ask about your current task.")?;
 
     app.press("id:chip-move-tomorrow")?;
     app.wait_for("text:/^Rescheduling:/")?;
@@ -228,8 +233,9 @@ fn assistant_chips_show_grounded_offline_answers() -> Result<(), String> {
     app.wait_for("text:/^Earliest suitable window found/")?;
     assert_eq!(app.screen().count("text:Earliest safe window?")?, 2);
     app.wait_for("text:/Schedule the task in this window/")?;
-    assert_eq!(app.screen().count("text:Offline Deterministic")?, 3);
-    assert!(!app.shows("Choose a what-if question above or ask about your current task."));
+    assert_eq!(app.screen().count("text:Offline advisor")?, 3);
+    assert!(!app.shows("Offline Deterministic"));
+    assert!(!app.shows("Choose a question below or ask about your current task."));
     assert!(network.requests().is_empty());
     Ok(())
 }
@@ -248,10 +254,10 @@ fn assistant_freeform_sends_by_button_and_enter_and_clears_the_draft() -> Result
     app.submit("id:assistant-input")?;
     app.wait_for("text:/^Earliest suitable window found/")?;
     assert_eq!(app.screen().input_text("id:assistant-input")?, Some(""));
-    assert_eq!(app.screen().count("text:Offline Deterministic")?, 2);
+    assert_eq!(app.screen().count("text:Offline advisor")?, 2);
     app.type_text("id:assistant-input", "   ")?;
     app.submit("id:assistant-input")?;
-    assert_eq!(app.screen().count("text:Offline Deterministic")?, 2);
+    assert_eq!(app.screen().count("text:Offline advisor")?, 2);
     Ok(())
 }
 
@@ -263,7 +269,8 @@ fn assistant_cloud_freeform_parses_intent_then_explains_core_facts() -> Result<(
     app.type_text("id:assistant-input", "When can the crew safely start?")?;
     app.submit("id:assistant-input")?;
     app.wait_for(CLOUD_EXPLANATION)?;
-    app.wait_for("text:test-model (OpenAiChat)")?;
+    app.wait_for("text:test-model")?;
+    assert!(!app.shows("OpenAiChat"));
     let requests = network.requests();
     assert_eq!(requests.len(), 2);
     let intent = request_json(&requests[0].body);
@@ -346,60 +353,53 @@ fn assistant_shows_loading_and_blocks_duplicate_submissions_during_both_cloud_st
 }
 
 #[test]
-fn alerts_show_cache_horizon_timeline_and_bounded_sms_and_dispatches() -> Result<(), String> {
+fn alerts_show_offline_ready_human_timeline_and_clean_sms_bubble() -> Result<(), String> {
     let mut app = start::<App>(storage(true), no_network())?;
     app.press("id:nav-tab-alerts")?;
-    app.wait_for("text:Cached Offline")?;
-    app.wait_for(r"text:/^Serialized cache: .* KB \([1-9][0-9]* bytes\)$/")?;
-    app.wait_for("text:/^Remaining offline evaluation horizon: [1-9][0-9]* h$/")?;
-    app.wait_for("text:Fresh forecast")?;
-    app.wait_for("text:PreArmedOffline")?;
-    app.wait_for("text:InApp")?;
-    app.wait_for("text:Critical")?;
-    app.wait_for("text:13:00")?;
-    app.wait_for("text:/^Based on cached forecast/")?;
-    app.wait_for("In production, SMS/broadcast runs server-side using the same core crate.")?;
-    let payload = app
-        .screen()
-        .texts()
-        .into_iter()
-        .find(|text| text.starts_with("[SAFE-ALERT]"))
-        .expect("SMS preview")
-        .to_owned();
-    assert!(payload.chars().count() <= 160);
-    app.wait_for(&format!("text:{}/160 chars", payload.chars().count()))?;
-    app.press("id:alerts-sim-sms-btn")?;
-    app.wait_for("text:/^Simulated dispatch ·/")?;
-    assert_eq!(app.screen().count("text:/^Simulated dispatch ·/")?, 1);
-    app.press("id:alerts-sim-sms-btn")?;
-    assert_eq!(app.screen().count("text:/^Simulated dispatch ·/")?, 2);
-    assert_eq!(app.screen().count(&format!("text:{payload}"))?, 3);
+    app.wait_for("text:Alerts work offline")?;
+    app.wait_for("text:/^Forecast cached for the next [1-9][0-9]* h$/")?;
+    app.wait_for("text:UPCOMING ALERTS · TODAY")?;
+    app.wait_for("text:Prepare to descend")?;
+    app.wait_for("text:IF THE PHONE LOSES DATA · SMS FALLBACK")?;
+    assert!(app.screen().matches("id:alerts-sms-preview")?);
+    for forbidden in [
+        "InApp",
+        "PreArmedOffline",
+        "SiteAlertServiceSms",
+        "[SAFE-ALERT]",
+        "bytes",
+    ] {
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains(forbidden)),
+            "Alerts screen must not expose internal token `{forbidden}`"
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn alerts_notification_action_reports_dispatch_result() -> Result<(), String> {
+fn settings_notification_action_reports_dispatch_result() -> Result<(), String> {
     let mut app = start::<App>(storage(true), no_network())?;
-    app.press("id:nav-tab-alerts")?;
-    assert!(!app.screen().matches("id:alerts-notif-status")?);
-    app.press("id:alerts-test-notif-btn")?;
-    app.wait_for("text:/^Permission: .*Dispatched:/")?;
+    app.press("id:open-settings-btn")?;
+    app.wait_for("id:settings-close-btn")?;
+    assert!(!app.screen().matches("id:settings-notif-status")?);
+    app.press("id:settings-test-notif-btn")?;
+    app.wait_for("id:settings-notif-status")?;
     Ok(())
 }
 
 #[test]
-fn alerts_filter_other_roles_react_to_staleness_and_show_empty_timeline() -> Result<(), String> {
+fn alerts_filter_other_roles_and_show_empty_timeline() -> Result<(), String> {
     let mut app = start::<AlertsHarness>(storage(false), no_network())?;
-    app.wait_for("text:Online")?;
+    app.wait_for("text:Alerts work offline")?;
     assert!(!app.shows("Manager-only alert"));
     app.press("Age cache")?;
-    app.wait_for("text:Stale forecast")?;
-    app.wait_for("text:Cache age: 9.5 h")?;
-    app.wait_for("text:Remaining offline evaluation horizon: 12 h")?;
-    app.wait_for("text:Serialized cache: 0.5 KB (512 bytes)")?;
+    app.wait_for("text:Forecast cached for the next 12 h")?;
     app.press("Clear timeline")?;
     app.wait_for("No active alerts for current plan.")?;
-    assert!(!app.shows("PreArmedOffline"));
     Ok(())
 }
 
@@ -454,6 +454,7 @@ fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result
     let network = weather_network();
     let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
     open_settings(&mut app)?;
+    app.press("id:settings-weather-source-btn")?;
     app.press("id:provider-open-meteo")?;
     app.wait_until("weather requests complete", Duration::from_secs(3), |_| {
         storage
@@ -488,12 +489,13 @@ fn settings_saves_cloud_configuration_tests_connection_and_restores_form() -> Re
     let network = cloud_network();
     let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
     open_settings(&mut app)?;
+    app.press("id:settings-ai-provider-row")?;
     app.press("id:ai-proto-openai-chat")?;
     replace(&mut app, "id:ai-url-input", AI_URL)?;
     replace(&mut app, "id:ai-key-input", "test-key")?;
     replace(&mut app, "id:ai-model-input", "test-model")?;
     app.press("id:ai-save-btn")?;
-    app.wait_for("AI configuration saved")?;
+    app.wait_for("Saved")?;
     let config: AiConfig =
         serde_json::from_str(&storage.entries()[AI_KEY]).expect("saved AI configuration");
     assert_eq!(config, ai_config());
@@ -503,6 +505,7 @@ fn settings_saves_cloud_configuration_tests_connection_and_restores_form() -> Re
     app.press("id:settings-close-btn")?;
     app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
     open_settings(&mut app)?;
+    app.press("id:settings-ai-provider-row")?;
     assert!(app.screen().selected("id:ai-proto-openai-chat")?);
     assert_eq!(app.screen().input_text("id:ai-url-input")?, Some(AI_URL));
     assert_eq!(
@@ -517,6 +520,7 @@ fn settings_all_ai_protocol_choices_are_selectable_and_saved() -> Result<(), Str
     let storage = storage(true);
     let mut app = start::<SettingsHarness>(storage.clone(), no_network())?;
     open_settings(&mut app)?;
+    app.press("id:settings-ai-provider-row")?;
     for (selector, protocol) in [
         (
             "id:ai-proto-openai-responses",
@@ -537,14 +541,15 @@ fn settings_all_ai_protocol_choices_are_selectable_and_saved() -> Result<(), Str
     app.wait_for("Offline mode active: disable offline mode to test cloud AI")?;
     app.press("id:settings-offline-switch")?;
     app.press("id:ai-test-btn")?;
-    app.wait_for("Offline Deterministic engine active (no cloud call needed)")?;
+    app.wait_for("Offline advisor active (no network needed)")?;
     Ok(())
 }
 
 #[test]
 fn settings_custom_coordinates_validate_without_panics_then_apply() -> Result<(), String> {
     let mut app = start::<SettingsHarness>(storage(true), no_network())?;
-    open_settings(&mut app)?;
+    app.press("id:site-picker-btn")?;
+    app.wait_for("id:site-sheet-close-btn")?;
     replace(&mut app, "id:custom-site-name-input", "Test wind farm")?;
     for invalid in ["not-a-number", "NaN", "inf", "91"] {
         replace(&mut app, "id:custom-site-lat-input", invalid)?;
@@ -559,10 +564,11 @@ fn settings_custom_coordinates_validate_without_panics_then_apply() -> Result<()
     replace(&mut app, "id:custom-site-timezone-input", "Europe/Berlin")?;
     app.press("id:custom-site-apply-btn")?;
     app.wait_for("text:Coordinates applied: Test wind farm (52.5000, 13.4000) · Europe/Berlin")?;
-    app.press("id:settings-close-btn")?;
-    app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
-    app.wait_for("text:/^Test wind farm ·/")?;
-    open_settings(&mut app)?;
+    app.press("id:site-sheet-close-btn")?;
+    app.wait_for_gone("id:site-sheet-close-btn", Duration::from_secs(2))?;
+    app.wait_for("text:Test wind farm")?;
+    app.press("id:site-picker-btn")?;
+    app.wait_for("id:site-sheet-close-btn")?;
     assert_eq!(
         app.screen().input_text("id:custom-site-lat-input")?,
         Some("52.5")
@@ -582,6 +588,7 @@ fn settings_remain_interactive_in_dark_mode_with_larger_text() -> Result<(), Str
         environment.font_scale = 1.3;
     })?;
     open_settings(&mut app)?;
+    app.press("id:settings-ai-provider-row")?;
     app.press("id:ai-proto-gemini")?;
     assert!(app.screen().selected("id:ai-proto-gemini")?);
     app.press("id:settings-close-btn")?;

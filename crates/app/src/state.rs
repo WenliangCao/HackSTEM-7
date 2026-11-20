@@ -501,12 +501,7 @@ impl AppStore {
     pub fn toggle_offline(&self, offline: bool) {
         self.offline_mode.set(offline);
         store::save_offline_mode(offline);
-        if offline {
-            self.status_notice
-                .set(Some("Offline mode active: using cached forecast & local engine".into()));
-        } else {
-            self.status_notice.set(None);
-        }
+        self.status_notice.set(None);
         self.recompute();
     }
 

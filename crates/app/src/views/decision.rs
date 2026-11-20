@@ -1,7 +1,7 @@
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use hackstem_core::model::FactorReading;
 use hackstem_core::{
-    Action, AssessmentReport, LocaleCode, MetricCheck, MetricKind, MetricStatus, PlannedPeriod,
+    Action, AssessmentReport, LocaleCode, MetricKind, MetricStatus, PlannedPeriod,
     RiskLevel, TaskId, TimeWindow, evaluator,
 };
 use hackstem_providers::AiProtocolKind;
@@ -9,7 +9,7 @@ use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, ai_protocol_display_name, app_store};
-use crate::ui::controls::{empty_state, grouped_card, list_divider, sheet_grabber, status_badge};
+use crate::ui::controls::{empty_state, grouped_card, list_divider, sheet_grabber};
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
 use crate::ui::motion::{BASE_MS, FAST_MS, enter_fade_up};
 use crate::ui::theme::{
@@ -42,7 +42,6 @@ pub fn decision_view() -> impl IntoElement {
                         .child(guidance_card(store)),
                 ),
         )
-        .child(task_picker_sheet())
 }
 
 fn row_button() -> ButtonElement {
@@ -1128,56 +1127,6 @@ fn picker_check(selected: impl Fn() -> bool + 'static) -> impl IntoElement {
     view().w(px(18.0)).flex_shrink_0().child(when(selected, || {
         icon_view(Icon::Check, 18.0, || theme().primary)
     }))
-}
-
-pub(super) fn metric_row(
-    check: ReadSignal<MetricCheck>,
-    store: AppStore,
-    prefix: &'static str,
-) -> impl IntoElement {
-    let metric = check.with_untracked(|check| check.metric);
-    view()
-        .test_id(&format!("{prefix}-metric-{metric:?}"))
-        .gap_1()
-        .child(
-            text(move || check.with(|check| metric_readout(check, store.locale.get())))
-                .text_base()
-                .tabular_nums(),
-        )
-        .child(status_badge(
-            move || {
-                check.with(|check| match check.status {
-                    MetricStatus::Ok => t!("windows_suitable"),
-                    MetricStatus::Warn => t!("windows_caution"),
-                    MetricStatus::Exceeded => t!("windows_unsafe"),
-                })
-            },
-            move || metric_tone(check.with(|check| check.status)),
-        ))
-}
-
-fn metric_readout(check: &MetricCheck, locale: LocaleCode) -> String {
-    let unit = check.metric.unit();
-    let gap = if unit == "%" { "" } else { " " };
-    let (warning, limit) = if check.metric.is_lower_bound() {
-        ("≤", ">")
-    } else {
-        ("≥", "<")
-    };
-    format!(
-        "{}: {:.1}{gap}{unit} ({} {warning} {:.1}{gap}{unit}; {} {limit} {:.1}{gap}{unit}){}",
-        metric_label(check.metric, locale),
-        check.actual,
-        localized(locale, "warn", "Warnung", "aviso"),
-        check.warn,
-        localized(locale, "limit", "Grenze", "límite"),
-        check.limit,
-        if check.is_estimated {
-            localized(locale, " · estimated", " · geschätzt", " · estimado")
-        } else {
-            ""
-        },
-    )
 }
 
 pub(super) fn localized(
