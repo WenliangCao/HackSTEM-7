@@ -7,7 +7,7 @@ use crate::ui::controls::{
     ButtonVariant, app_button, empty_state, section_title, status_badge, surface_card,
 };
 use crate::ui::motion::enter_fade_down;
-use crate::ui::theme::{caution_tone, go_tone, nogo_tone, offline_tone};
+use crate::ui::theme::{caution_tone, go_tone, neutral_tone, nogo_tone};
 
 pub fn alerts_view() -> impl IntoElement {
     let store = app_store();
@@ -55,7 +55,7 @@ pub fn alerts_view() -> impl IntoElement {
                                 },
                                 move || {
                                     if store.offline_mode.get() {
-                                        offline_tone()
+                                        neutral_tone()
                                     } else {
                                         go_tone()
                                     }
@@ -201,7 +201,7 @@ pub fn alerts_view() -> impl IntoElement {
                                             )
                                         })
                                         .text_sm()
-                                        .text_color(move || offline_tone().on_surface)
+                                        .text_color(move || neutral_tone().on_surface)
                                     },
                                 ))
                         },

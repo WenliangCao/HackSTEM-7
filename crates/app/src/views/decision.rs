@@ -7,7 +7,11 @@ use nsh_core::prelude::*;
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{chip_button, empty_state, section_title, status_badge, surface_card};
 use crate::ui::motion::{BASE_MS, FAST_MS, enter_fade_up};
-use crate::ui::theme::{action_tone, caution_tone, metric_tone, offline_tone, risk_tone};
+use crate::ui::theme::{action_tone, caution_tone, metric_tone, neutral_tone, risk_tone};
+
+pub fn task_picker_sheet() -> impl IntoElement {
+    view().hidden()
+}
 
 pub fn decision_view() -> impl IntoElement {
     let store = app_store();
@@ -322,7 +326,7 @@ fn guidance_card(store: AppStore) -> impl IntoElement {
                         store.advice.with(|advice| advice.source_label.clone())
                     }
                 },
-                offline_tone,
+                neutral_tone,
             )
             .test_id("guidance-source"),
         )

@@ -10,7 +10,7 @@ use crate::ui::controls::{
     ButtonVariant, app_button, empty_state, section_title, status_badge, surface_card,
 };
 use crate::ui::motion::{FAST_MS, enter_fade_up};
-use crate::ui::theme::{SemanticTone, caution_tone, go_tone, nogo_tone, offline_tone};
+use crate::ui::theme::{SemanticTone, caution_tone, go_tone, neutral_tone, nogo_tone};
 
 use super::decision::{localized, metric_label, metric_row};
 
@@ -274,7 +274,7 @@ impl DaySchedule {
 
     fn tone(&self) -> SemanticTone {
         if self.observed_hours == 0 {
-            offline_tone()
+            neutral_tone()
         } else if self.windows.is_empty() {
             nogo_tone()
         } else if self.blocking_hazard.is_some()

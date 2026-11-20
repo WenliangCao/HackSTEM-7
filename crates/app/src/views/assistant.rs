@@ -8,7 +8,7 @@ use crate::ui::controls::{
     ButtonVariant, app_button, chip_button, empty_state, status_badge, styled_input, surface_card,
 };
 use crate::ui::motion::enter_fade_up;
-use crate::ui::theme::{go_tone, offline_tone};
+use crate::ui::theme::{go_tone, neutral_tone};
 
 pub fn assistant_view() -> impl IntoElement {
     let store = app_store();
@@ -62,7 +62,7 @@ pub fn assistant_view() -> impl IntoElement {
                 if store.offline_mode.get()
                     || store.ai_config.with(|config| config.protocol == AiProtocolKind::Offline)
                 {
-                    offline_tone()
+                    neutral_tone()
                 } else {
                     go_tone()
                 }
@@ -165,7 +165,7 @@ fn message_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
                     move || {
                         status_badge(
                             move || message.with(|message| message.source.clone()),
-                            offline_tone,
+                            neutral_tone,
                         )
                     },
                 ))

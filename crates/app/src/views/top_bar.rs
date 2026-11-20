@@ -5,7 +5,11 @@ use nsh_core::prelude::*;
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{ButtonVariant, app_button, chip_button};
 use crate::ui::motion::FAST_MS;
-use crate::ui::theme::{go_tone, offline_tone};
+use crate::ui::theme::{go_tone, neutral_tone};
+
+pub fn site_picker_sheet() -> impl IntoElement {
+    view().hidden()
+}
 
 pub fn top_bar() -> impl IntoElement {
     let store = app_store();
@@ -131,7 +135,7 @@ pub fn top_bar() -> impl IntoElement {
                     .rounded_full()
                     .bg(move || {
                         if store.offline_mode.get() {
-                            offline_tone().surface
+                            neutral_tone().surface
                         } else {
                             go_tone().surface
                         }

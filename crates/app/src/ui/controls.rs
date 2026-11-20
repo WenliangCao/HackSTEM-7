@@ -2,7 +2,7 @@ use nsh_base::{ButtonElement, Input, SwitchElement, button, input, switch, theme
 use nsh_core::prelude::*;
 
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
-use crate::ui::theme::SemanticTone;
+use crate::ui::theme::{SemanticTone, grabber_color, switch_track_off};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -62,19 +62,11 @@ pub fn chip_button(
 ) -> ButtonElement {
     button()
         .min_h(px(36.0))
-        .px_3()
+        .px(px(14.0))
         .py_1()
         .items_center()
         .justify_center()
         .rounded_full()
-        .border_1()
-        .border_color(move || {
-            if is_selected() {
-                theme().primary
-            } else {
-                theme().border
-            }
-        })
         .bg(move || {
             if is_selected() {
                 theme().primary
@@ -89,7 +81,7 @@ pub fn chip_button(
         .on_press(on_press)
         .child(
             text(label)
-                .text_xs()
+                .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     if is_selected() {
@@ -105,10 +97,87 @@ pub fn surface_card() -> View {
     view()
         .p_4()
         .gap_3()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
+        .rounded(px(20.0))
         .bg(move || theme().card)
+}
+
+pub fn grouped_card(radius: f32) -> View {
+    view()
+        .rounded(px(radius))
+        .bg(move || theme().card)
+        .overflow_hidden()
+}
+
+pub fn list_divider() -> View {
+    view()
+        .w_full()
+        .h(px(1.0))
+        .bg(move || theme().border)
+}
+
+pub fn sheet_grabber() -> View {
+    view()
+        .w_full()
+        .items_center()
+        .pt_2()
+        .pb_1()
+        .child(
+            view()
+                .w(px(36.0))
+                .h(px(5.0))
+                .rounded_full()
+                .bg(grabber_color),
+        )
+}
+
+pub fn segmented_option(
+    label: impl IntoReactive<SharedString>,
+    test_id: &'static str,
+    is_selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .test_id(test_id)
+        .flex_1()
+        .h_full()
+        .min_h(px(34.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .transition_colors()
+        .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
+        .bg(move || {
+            if is_selected() {
+                theme().card
+            } else {
+                theme().muted.opacity(0.0)
+            }
+        })
+        .selected(is_selected)
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .on_press(on_press)
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || {
+                    if is_selected() {
+                        theme().foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
+}
+
+pub fn segmented_container() -> View {
+    view()
+        .flex_row()
+        .h(px(40.0))
+        .p(px(3.0))
+        .gap(px(3.0))
+        .rounded(px(10.0))
+        .bg(move || theme().muted)
 }
 
 pub fn status_badge(
@@ -120,12 +189,10 @@ pub fn status_badge(
         .py_1()
         .rounded_full()
         .bg(move || tone().surface)
-        .border_1()
-        .border_color(move || tone().solid)
         .child(
             text(label)
                 .text_xs()
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || tone().on_surface),
         )
 }
@@ -172,16 +239,16 @@ pub fn styled_switch(
         .gap_3()
         .min_h(px(44.0))
         .track_style(|s| {
-            s.w(px(46.0))
-                .h(px(26.0))
+            s.w(px(51.0))
+                .h(px(31.0))
                 .rounded_full()
                 .p(px(2.0))
-                .bg(move || theme().secondary)
+                .bg(switch_track_off)
                 .checked(|c| c.bg(move || theme().primary))
         })
         .thumb_style(|s| {
-            s.w(px(22.0))
-                .h(px(22.0))
+            s.w(px(27.0))
+                .h(px(27.0))
                 .rounded_full()
                 .bg(move || theme().card)
                 .checked(|c| c.translate_x(px(20.0)))
@@ -197,9 +264,7 @@ pub fn alert_banner(
     view()
         .p_3()
         .gap_1()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || tone().solid)
+        .rounded(px(14.0))
         .bg(move || tone().surface)
         .child(
             text(title)
@@ -219,10 +284,8 @@ pub fn empty_state(message: impl IntoReactive<SharedString>) -> View {
         .p_6()
         .items_center()
         .justify_center()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().muted)
+        .rounded(px(16.0))
+        .bg(move || theme().card)
         .child(
             text(message)
                 .text_sm()
