@@ -1,221 +1,357 @@
-use hackstem_core::{LocaleCode, Role};
-use nsh_base::theme;
+use hackstem_core::Site;
+use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
-use crate::ui::controls::{ButtonVariant, app_button, chip_button};
-use crate::ui::motion::FAST_MS;
-use crate::ui::theme::{go_tone, neutral_tone};
-
-pub fn site_picker_sheet() -> impl IntoElement {
-    view().hidden()
-}
+use crate::ui::controls::{
+    ButtonVariant, app_button, grouped_card, list_divider, section_title, sheet_grabber,
+    styled_input,
+};
+use crate::ui::icons::{Icon, icon_view};
+use crate::ui::theme::{go_tone, text_subtle};
 
 pub fn top_bar() -> impl IntoElement {
     let store = app_store();
     view()
         .test_id("top-bar")
-        .px_4()
-        .py_2()
-        .gap_2()
-        .border_b_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
+        .flex_shrink_0()
+        .bg(|| theme().background)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px(px(20.0))
+                .pt(px(4.0))
+                .pb(px(12.0))
+                .child(site_picker_button(store))
+                .child(
+                    button()
+                        .test_id("open-settings-btn")
+                        .accessibility_label(move || Some(t!("settings_title").into()))
+                        .size(px(44.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(|| theme().card)
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .hover(|style| style.bg(|| theme().muted))
+                        .active(|style| style.bg(|| theme().accent))
+                        .focus_visible(|style| {
+                            style.outline(px(2.0)).outline_color(|| theme().ring)
+                        })
+                        .on_press(move || store.settings_open.set(true))
+                        .child(icon_view(Icon::Settings, 20.0, || theme().foreground)),
+                ),
+        )
+        .child(when(store.offline_mode, move || offline_banner(store)))
+}
+
+fn site_picker_button(store: AppStore) -> impl IntoElement {
+    button()
+        .test_id("site-picker-btn")
+        .accessibility_label(move || Some(store.current_site().name.into()))
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(44.0))
+        .justify_center()
+        .gap(px(3.0))
+        .rounded_md()
+        .hover(|style| style.bg(|| theme().muted))
+        .active(|style| style.bg(|| theme().accent))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(|| theme().ring))
+        .on_press(move || store.site_sheet_open.set(true))
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_1()
                 .child(
-                    app_button(
-                        move || {
-                            let site = store.current_site();
-                            format!(
-                                "{} · {:.2}°{}, {:.2}°{}",
-                                site.name,
-                                site.lat.abs(),
-                                if site.lat < 0.0 { "S" } else { "N" },
-                                site.lon.abs(),
-                                if site.lon < 0.0 { "W" } else { "E" },
-                            )
-                        },
-                        ButtonVariant::Ghost,
-                        move || {
-                            let current = store.site_id.get_untracked();
-                            let next = store.sites.with_untracked(|sites| {
-                                let index = sites.iter().position(|site| site.id == current)?;
-                                sites
-                                    .get((index + 1) % sites.len())
-                                    .map(|site| site.id.clone())
-                            });
-                            if let Some(next) = next {
-                                store.select_site(next);
-                            }
-                        },
-                    )
-                    .test_id("site-cycle-btn")
-                    .accessibility_label(move || {
-                        let site = store.current_site();
-                        Some(format!("{} · {:.2}, {:.2}", site.name, site.lat, site.lon).into())
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .px_2()
-                    .tabular_nums(),
+                    text(move || store.current_site().name)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(|| theme().foreground),
                 )
-                .child(
-                    app_button("≡", ButtonVariant::Ghost, move || {
-                        store.settings_open.set(true);
-                    })
-                    .test_id("open-settings-btn")
-                    .accessibility_label(move || Some(t!("settings_title").into()))
-                    .w_12()
-                    .px_0(),
-                )
-                .child(
-                    app_button("↻", ButtonVariant::Secondary, move || {
-                        store.refresh_forecast();
-                    })
-                    .test_id("refresh-btn")
-                    .accessibility_label(move || Some(t!("refresh").into()))
-                    .disabled(move || store.loading_forecast.get())
-                    .w_12()
-                    .px_0(),
-                ),
+                .child(icon_view(Icon::ChevronDown, 18.0, || {
+                    theme().muted_foreground
+                })),
         )
         .child(
-            scroll()
-                .horizontal()
-                .scrollbar(false)
-                .h_12()
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    view()
+                        .size(px(7.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(move || {
+                            if store.offline_mode.get() {
+                                text_subtle()
+                            } else {
+                                go_tone().solid
+                            }
+                        }),
+                )
+                .child(
+                    text(move || {
+                        let time = store.updated_at_label();
+                        if store.offline_mode.get() {
+                            t!("header_offline_data", time = time)
+                        } else {
+                            t!("header_online_updated", time = time)
+                        }
+                    })
+                    .min_w(px(0.0))
+                    .text_size(px(13.0))
+                    .text_color(|| theme().muted_foreground)
+                    .tabular_nums(),
+                ),
+        )
+}
+
+fn offline_banner(store: AppStore) -> impl IntoElement {
+    view()
+        .test_id("offline-banner")
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .mx_4()
+        .mb_2()
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(12.0))
+        .bg(|| theme().muted)
+        .child(icon_view(Icon::CloudOff, 16.0, || theme().muted_foreground))
+        .child(
+            text(move || {
+                let hours = store
+                    .cache_status
+                    .with(|cache| cache.remaining_horizon_hours);
+                if hours > 0 {
+                    t!("offline_banner_valid", hours = hours.to_string())
+                } else {
+                    t!("offline_banner_expired")
+                }
+            })
+            .flex_1()
+            .min_w(px(0.0))
+            .text_size(px(13.0))
+            .text_color(|| theme().foreground)
+            .tabular_nums(),
+        )
+}
+
+pub fn site_picker_sheet() -> impl IntoElement {
+    let store = app_store();
+    sheet()
+        .open(move || Some(store.site_sheet_open.get()))
+        .on_open_change(move |event: &SheetEvent| {
+            if let SheetEvent::OpenChange(open, _) = event {
+                store.site_sheet_open.set(*open);
+            }
+        })
+        .close_on_swipe(true)
+        .accessibility_label(move || Some(t!("site_sheet_title").into()))
+        .popup_style(|style| {
+            style
+                .h(percentage(0.85))
+                .rounded_t(px(24.0))
+                .bg(|| theme().background)
+        })
+        .backdrop_style(|style| style.bg(|| theme().foreground.opacity(0.24)))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .px_safe_area()
+                .pb_safe_area()
+                .text_color(|| theme().foreground)
+                .child(sheet_grabber())
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_1()
-                        .child(role_chip(
-                            store,
-                            Role::SiteTechnician,
-                            "role-technician",
-                            "role_technician",
-                        ))
-                        .child(role_chip(
-                            store,
-                            Role::SiteManager,
-                            "role-manager",
-                            "role_manager",
+                        .gap_3()
+                        .px(px(20.0))
+                        .pb_2()
+                        .flex_shrink_0()
+                        .child(
+                            text(move || t!("site_sheet_title"))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(22.0))
+                                .font_weight(FontWeight::BOLD),
+                        )
+                        .child(super::settings::sheet_done(
+                            store.site_sheet_open,
+                            "site-sheet-close-btn",
                         )),
                 )
                 .child(
-                    app_button(
-                        move || {
-                            if store.offline_mode.get() {
-                                if store
-                                    .cache_status
-                                    .with(|cache| cache.remaining_horizon_hours == 0)
-                                {
-                                    t!("net_sms")
-                                } else {
-                                    t!("net_offline")
-                                }
-                            } else {
-                                t!("net_online")
-                            }
-                        },
-                        ButtonVariant::Ghost,
-                        move || store.toggle_offline(!store.offline_mode.get_untracked()),
-                    )
-                    .test_id("net-status-pill")
-                    .accessibility_label(move || Some(t!("settings_offline_toggle").into()))
-                    .selected(store.offline_mode)
-                    .rounded_full()
-                    .bg(move || {
-                        if store.offline_mode.get() {
-                            neutral_tone().surface
-                        } else {
-                            go_tone().surface
-                        }
+                    scroll().flex_1().min_h(px(0.0)).child(
+                        view()
+                            .p_4()
+                            .gap_4()
+                            .child(grouped_card(16.0).child(each(
+                                store.sites,
+                                |site| site.id.clone(),
+                                move |site, index| {
+                                    view()
+                                        .child(when(move || index.get() > 0, list_divider))
+                                        .child(site_row(store, site))
+                                },
+                            )))
+                            .child(custom_coordinates()),
+                    ),
+                ),
+        )
+}
+
+fn site_row(store: AppStore, site: ReadSignal<Site>) -> impl IntoElement {
+    let selected = move || site.with(|site| store.site_id.with(|id| *id == site.id));
+    button()
+        .test_id(&site.with_untracked(|site| format!("site-{}", site.id)))
+        .min_h(px(56.0))
+        .px_4()
+        .py_2()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .selected(selected)
+        .hover(|style| style.bg(|| theme().muted))
+        .active(|style| style.bg(|| theme().accent))
+        .focus_visible(|style| style.bg(|| theme().accent))
+        .on_press(move || {
+            store.select_site(site.with_untracked(|site| site.id.clone()));
+            store.site_sheet_open.set(false);
+        })
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_1()
+                .child(
+                    text(move || site.with(|site| site.name.clone()))
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    text(move || {
+                        site.with(|site| {
+                            format!(
+                                "{:.2}°{}, {:.2}°{} · {}",
+                                site.lat.abs(),
+                                if site.lat < 0.0 { "S" } else { "N" },
+                                site.lon.abs(),
+                                if site.lon < 0.0 { "W" } else { "E" },
+                                site.timezone,
+                            )
+                        })
                     })
-                    .transition_colors()
-                    .duration(move || if reduce_motion() { 0.0 } else { FAST_MS }),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_1()
-                        .child(locale_chip(
-                            store,
-                            LocaleCode::En,
-                            "EN",
-                            "English",
-                            "lang-en",
-                        ))
-                        .child(locale_chip(
-                            store,
-                            LocaleCode::De,
-                            "DE",
-                            "Deutsch",
-                            "lang-de",
-                        ))
-                        .child(locale_chip(
-                            store,
-                            LocaleCode::Es,
-                            "ES",
-                            "Español",
-                            "lang-es",
-                        )),
-                )),
+                    .text_size(px(13.0))
+                    .text_color(|| theme().muted_foreground)
+                    .tabular_nums(),
+                ),
+        )
+        .child(when(selected, || {
+            icon_view(Icon::Check, 20.0, || theme().primary)
+        }))
+}
+
+#[component]
+fn CustomCoordinates() -> impl IntoElement {
+    let store = app_store();
+    let site = store.current_site_untracked();
+    let site_name = signal(site.name);
+    let latitude = signal(site.lat.to_string());
+    let longitude = signal(site.lon.to_string());
+    let timezone = signal(site.timezone);
+    let status = signal(String::new());
+
+    grouped_card(16.0)
+        .p_4()
+        .gap_3()
+        .child(
+            text(move || t!("settings_custom_coords"))
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(coordinate_field(
+            "Site Name",
+            "custom-site-name-input",
+            site_name,
+        ))
+        .child(coordinate_field(
+            "Latitude",
+            "custom-site-lat-input",
+            latitude,
+        ))
+        .child(coordinate_field(
+            "Longitude",
+            "custom-site-lon-input",
+            longitude,
+        ))
+        .child(coordinate_field(
+            "Timezone",
+            "custom-site-timezone-input",
+            timezone,
+        ))
+        .child(
+            app_button(
+                move || t!("settings_apply_coords"),
+                ButtonVariant::Primary,
+                move || {
+                    let lat = latitude.get_untracked().trim().parse::<f64>();
+                    let lon = longitude.get_untracked().trim().parse::<f64>();
+                    match (lat, lon) {
+                        (Ok(lat), Ok(lon))
+                            if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) =>
+                        {
+                            store.apply_custom_coordinates(
+                                site_name.get_untracked(),
+                                lat,
+                                lon,
+                                timezone.get_untracked(),
+                            );
+                            let site = store.current_site_untracked();
+                            status.set(format!(
+                                "Coordinates applied: {} ({lat:.4}, {lon:.4}) · {}",
+                                site.name, site.timezone
+                            ));
+                        }
+                        _ => status.set(
+                            "Enter a valid latitude (−90 to 90) and longitude (−180 to 180)."
+                                .to_owned(),
+                        ),
+                    }
+                },
+            )
+            .test_id("custom-site-apply-btn"),
         )
         .child(when(
-            move || store.loading_forecast.get() || store.status_notice.with(Option::is_some),
+            move || status.with(|status| !status.is_empty()),
             move || {
-                text(move || {
-                    if store.loading_forecast.get() {
-                        t!("loading")
-                    } else {
-                        store.status_notice.get().unwrap_or_default().to_string()
-                    }
-                })
-                .test_id("status-notice")
-                .text_sm()
-                .text_color(move || theme().muted_foreground)
+                text(move || status.get())
+                    .test_id("custom-site-status")
+                    .text_sm()
+                    .tabular_nums()
             },
         ))
 }
 
-fn role_chip(store: AppStore, role: Role, id: &'static str, key: &'static str) -> impl IntoElement {
-    chip_button(
-        move || t!(key),
-        move || store.role.get() == role,
-        move || store.select_role(role),
-    )
-    .test_id(id)
-    .accessibility_label(move || Some(t!(key).into()))
-    .min_h(px(44.0))
-    .selected(move || store.role.get() == role)
-    .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
-}
-
-fn locale_chip(
-    store: AppStore,
-    code: LocaleCode,
+fn coordinate_field(
     label: &'static str,
-    name: &'static str,
     id: &'static str,
+    value: Signal<String>,
 ) -> impl IntoElement {
-    chip_button(
-        label,
-        move || store.locale.get() == code,
-        move || store.set_locale_code(code),
-    )
-    .test_id(id)
-    .accessibility_label(name)
-    .min_w(px(44.0))
-    .min_h(px(44.0))
-    .selected(move || store.locale.get() == code)
-    .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
+    view()
+        .gap_1()
+        .child(section_title(label))
+        .child(styled_input(label, value).test_id(id).label(label))
 }
