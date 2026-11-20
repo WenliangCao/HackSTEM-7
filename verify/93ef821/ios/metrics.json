@@ -1,0 +1,11 @@
+{
+  "platform": "ios",
+  "commit": "93ef821",
+  "device": "iPhone 18 Pro",
+  "os": "iOS 27.0",
+  "build_seconds": 427,
+  "artifact_bytes": 30633984,
+  "launch_ms": 307,
+  "memory_mb": 251,
+  "screenshots": "./dark-alerts.png ./dark-assistant.png ./dark-decision.png ./dark-offline.png ./dark-settings.png ./dark-site-sheet.png ./dark-task-sheet.png ./dark-windows-7d.png ./dark-windows.png ./light-alerts.png ./light-assistant.png ./light-decision.png ./light-offline.png ./light-settings.png ./light-site-sheet.png ./light-task-sheet.png ./light-windows-7d.png ./light-windows.png "
+}

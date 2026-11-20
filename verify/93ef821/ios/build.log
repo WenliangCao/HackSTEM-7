@@ -1,0 +1,3 @@
+✓ built the Rust crate hackstem-app (3m 55s)
+✓ built the iOS simulator runner of hackstem-app (3m 3s, 1 warning: -v shows it)
+✓ packaged .nsh/verify-ios/FieldSafety.app
