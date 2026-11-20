@@ -18,7 +18,7 @@
 | T01 工具链 | Mac Builder 安装 Rust/NSH、检查 Xcode，与 iOS simulator package | 记录 CLI、Cargo、Xcode、crate 版本；Mac iOS 构建成功 | ✅ 模拟器 iOS 构建成功，有版本收据；不包含签名和零警告 lint | [环境与打包](evidence/BUILDER_AND_SIMULATOR.md)、[Cargo.toml](../../wind-window/Cargo.toml) |
 | T02 Rust 模板 | `nsh init --template rust` 后 check/test/build；另装并启动**原型** | `nsh run --target ios` 启动空 App；首构和改一行后重建重启计时 | ⚠️ 模板 1/1，原型启动；没有空模板 iOS `run` 收据和配对计时 | [模板及安装](evidence/BUILDER_AND_SIMULATOR.md)、[原型启动图](screens/T07-forecast.png) |
 | T03 Rust HTTP | 对照官方 Networking 与 app 配置、数据调用路径 | iOS 上 Open-Meteo/NSURLSession 成功；非白名单域名被拒；断网和 DNS `Err`、500 `ok()`，记录 ATS | ❌ 本版无 `fetch`、无域名白名单、无 HTTP 或 ATS 实测。合成样本不是 Open-Meteo；未测不意味无 ATS 问题 | [nsh.json](../../wind-window/nsh.json)、[合成源](../../wind-window/src/forecast.rs)、[Networking](https://nsh.dev/docs/networking.md) |
-| T04 JSON → 领域 | 纯 Rust 站点、预报、缺测 `Option`、阈值与单位测试 | fixture 解析测试通过；不同长度 hourly、字段缺失优雅降级 | ❌ 两个领域/缺测单测通过，但没有 JSON fixture、解析降级测试、`WindDataSource` 或两个适配实现 | [领域及单测](../../wind-window/src/forecast.rs)、[测试收据](evidence/BUILDER_AND_SIMULATOR.md) |
+| T04 JSON → 领域 | 纯 Rust 站点、预报、缺测 `Option`、阈值与单位测试 | fixture 解析测试通过；不同长度 hourly、字段缺失优雅降级 | ❌ 两个领域/缺测单测通过，但没有 JSON fixture、解析降级测试、`WindDataSource` 或两个适配实现；当前模型只有持续风速分类，没有阵风输入，也没有 ≥25 m/s `CutOutRisk` 模型或测试 | [领域及单测](../../wind-window/src/forecast.rs)、[测试收据](evidence/BUILDER_AND_SIMULATOR.md) |
 | T05 异步状态 | 运行期信号更新设置；详情同步生成样本 | `resource` 加载/错误/刷新，离页取消有日志，只重跑依赖变化的绑定 | ❌ 无请求、`resource/refetch`、加载/错误/空数据演练、离页取消证据或绑定重跑 trace | [Rust App](../../wind-window/src/lib.rs)、[设置联动图](screens/T08-forecast-kmh-80m.png) |
 | T06 列表性能 | `scroll_view` 加按钮行，5 个硬编码站点 | `List` 中临时 200 站滚动顺滑，行状态按 ID 组织而非行内 signal | ❌ 未接 `List`，无 200 站运行、帧/手势延迟或行状态压力证据 | [列表](../../wind-window/src/lib.rs)、[大字滚动图](screens/T10-forecast-accessibility-large-scrolled.png) |
 | T07 导航 | signal 路由，模拟器点站进入详情、点返回 | `NavStack` push/pop，iOS 原生边缘右滑返回、列表位置保留 | ❌ 证实自定义显式返回，未实测要求的 `NavStack`、边缘右滑或滚动位置保持 | [交互收据](evidence/BUILDER_AND_SIMULATOR.md)、[详情图](screens/T07-site-detail.png) |
@@ -45,7 +45,7 @@
 
 ## 踩坑与约束偏差
 
-- `Button::selected` 需要 `IntoProp<bool>`，不是这里原来传入的泛型 `IntoReactive<bool>`；改为闭包。`surface()` 的不透明返回令 `.child` 不可用；返回明确的 `View`。未修改 NSH。初次打包先被工具缓存 miss 的脚本处理中止；随后因缺 `aarch64-apple-ios-sim` 标准库报 `E0463`，补齐 Apple Rust target 后成功。真实失败和恢复顺序见[收据](evidence/BUILDER_AND_SIMULATOR.md)。
+- `Button::selected` 需要 `IntoProp<bool>`，不是这里原来传入的泛型 `IntoReactive<bool>`；改为闭包。`surface()` 的不透明返回令 `.child` 不可用；返回明确的 `View`。未修改 NSH。初次两次 Mac Builder 运行在缓存未命中后未生成声明输出并失败；这支持该次流水线的失败顺序，但不单独证明缓存 miss 是代码根因，完整字段见[缓存失败收据](evidence/CACHE_MISS_RECEIPTS.md)。随后因缺 `aarch64-apple-ios-sim` 标准库报 `E0463`，补齐 Apple Rust target 后成功。真实失败和恢复顺序见[收据](evidence/BUILDER_AND_SIMULATOR.md)。
 - 官方 `nsh` 和 `nsh-design-guides` 已安装，版本见[技能锁](../../skills-lock.json)。未收录“通读完成早于任何代码”的完整时间证据。应用入口和 UI 是 Rust，无项目 Swift/Kotlin；但 [App.test.tsx](../../wind-window/App.test.tsx) 虽只驱动 Rust 根，仍偏离附件字面的“不写 TSX”，不能隐去。`#![forbid(unsafe_code)]` 在 [lib.rs](../../wind-window/src/lib.rs) 有，独立 [main.rs](../../wind-window/src/main.rs) 未单独声明；NSH check/build 有警告，未取得 `cargo clippy --all-targets` 零 warning 证据。
 - 没有可复查的“所有失败项均尝试三种思路”或逐项用时记录；保留已发生的运行/失败，不为了补记录重复 Android 尝试。九张[截图与索引](screens/README.md) 是已有模拟器原图，不是缺失功能的替代证据。
 
