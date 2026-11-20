@@ -161,7 +161,7 @@ verify_android_remote() {
   ssh "$host" "cat > '$remote_dir/run.sh'" <<'REMOTE_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-SERIAL="$1"; DIR="$2"; BUNDLE_ID="$3"; SCHEME="$4"; SETTLE="$5"; TABS="$6"
+SERIAL="$1"; DIR="$2"; BUNDLE_ID="$3"; SCHEME="$4"; SETTLE="$5"; shift 5; TABS="$*"
 adb connect "$SERIAL" >/dev/null 2>&1 || true
 adb -s "$SERIAL" wait-for-device
 until [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 2; done
