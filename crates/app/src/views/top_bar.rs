@@ -60,7 +60,7 @@ pub fn top_bar() -> impl IntoElement {
                     .tabular_nums(),
                 )
                 .child(
-                    app_button("⚙", ButtonVariant::Ghost, move || {
+                    app_button("≡", ButtonVariant::Ghost, move || {
                         store.settings_open.set(true);
                     })
                     .test_id("open-settings-btn")
@@ -80,11 +80,15 @@ pub fn top_bar() -> impl IntoElement {
                 ),
         )
         .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
+            scroll()
+                .horizontal()
+                .scrollbar(false)
+                .h_12()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
                 .child(
                     view()
                         .flex_row()
@@ -160,7 +164,7 @@ pub fn top_bar() -> impl IntoElement {
                             "Español",
                             "lang-es",
                         )),
-                ),
+                )),
         )
         .child(when(
             move || store.loading_forecast.get() || store.status_notice.with(Option::is_some),
