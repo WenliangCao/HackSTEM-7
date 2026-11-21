@@ -5,7 +5,7 @@ use nsh_base::{
     ButtonElement, Input, RadioElement, RadioGroupElement, SwitchElement, TextViewPart,
     TextViewParts, button, collapsible, input, radio, radio_group, switch, text_view, theme,
 };
-use nsh_core::prelude::*;
+use nsh_core::{element::Spring, prelude::*};
 
 use crate::ui::icons::{Icon, dynamic_icon_tile, icon_view};
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
@@ -20,6 +20,14 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
+}
+
+#[derive(Clone, Copy)]
+pub enum DisclosureTriggerStyle {
+    Factors,
+    Guidance,
+    SettingsRow,
+    WeatherSource,
 }
 
 pub fn app_button(
@@ -264,6 +272,87 @@ fn single_choice_radio(
                 on_select();
             }
         })
+}
+
+pub fn disclosure_trigger(
+    expanded: Signal<bool>,
+    test_id: &'static str,
+    accessibility_label: impl Fn() -> Option<SharedString> + Copy + 'static,
+    style: DisclosureTriggerStyle,
+    content: impl IntoElement,
+) -> View {
+    let trigger = view()
+        .test_id(test_id)
+        .role(AccessibilityRole::Button)
+        .optional_label(accessibility_label)
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(expanded.get()),
+            ..AccessibilityState::default()
+        })
+        .on_press(move || expanded.update(|open| *open = !*open));
+
+    let trigger = match style {
+        DisclosureTriggerStyle::Factors => trigger
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .min_h(px(48.0))
+            .px_4()
+            .py(px(14.0))
+            .transition_colors()
+            .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
+            .hover(|state| state.bg(|| theme().muted))
+            .active(|state| state.bg(|| theme().accent))
+            .focus_visible(|state| state.outline(px(2.0)).outline_color(|| theme().ring)),
+        DisclosureTriggerStyle::Guidance => trigger
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .min_h(px(64.0))
+            .p_4()
+            .transition_colors()
+            .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
+            .hover(|state| state.bg(|| theme().muted))
+            .active(|state| state.bg(|| theme().accent))
+            .focus_visible(|state| state.outline(px(2.0)).outline_color(|| theme().ring)),
+        DisclosureTriggerStyle::SettingsRow => trigger
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .min_h(px(46.0))
+            .px_4()
+            .py_2()
+            .hover(|state| state.bg(|| theme().muted))
+            .active(|state| state.bg(|| theme().accent))
+            .focus_visible(|state| state.bg(|| theme().accent)),
+        DisclosureTriggerStyle::WeatherSource => trigger
+            .flex_row()
+            .items_start()
+            .gap_1()
+            .min_h(px(44.0))
+            .px_1()
+            .pt_2()
+            .rounded_md()
+            .hover(|state| state.bg(|| theme().muted))
+            .active(|state| state.bg(|| theme().accent))
+            .focus_visible(|state| state.outline(px(2.0)).outline_color(|| theme().ring)),
+    };
+
+    trigger.child(content)
+}
+
+pub fn collapsible_section(
+    expanded: Signal<bool>,
+    trigger: impl IntoElement,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    // The closed reveal region stays in the tree at height zero, so this root must not add a gap.
+    collapsible()
+        .open(move || expanded.get())
+        .reveal(true)
+        .reveal_spring(Some(Spring::new(FAST_MS)))
+        .content(content)
+        .child(trigger)
 }
 
 pub fn segmented_container(

@@ -1,16 +1,17 @@
 use hackstem_core::{LocaleCode, Role, config};
 use hackstem_providers::{AiConfig, AiProtocolKind};
 use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
-use nsh_core::{LayoutAnimation, prelude::*};
+use nsh_core::prelude::*;
 
 use crate::state::{
     AppStore, LanguagePreference, WeatherProviderKind, ai_protocol_display_name, app_store,
     language_native_name,
 };
 use crate::ui::controls::{
-    ButtonVariant, app_button, grouped_card, list_divider, section_title, segmented_container,
-    segmented_option, sheet_grabber, single_choice_chip, single_choice_group, single_choice_row,
-    styled_input, styled_switch,
+    ButtonVariant, DisclosureTriggerStyle, app_button, collapsible_section, disclosure_trigger,
+    grouped_card, list_divider, section_title, segmented_container, segmented_option,
+    sheet_grabber, single_choice_chip, single_choice_group, single_choice_row, styled_input,
+    styled_switch,
 };
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
 use crate::ui::theme::{scrim_color, text_subtle};
@@ -207,39 +208,40 @@ fn role_section(store: AppStore) -> impl IntoElement {
 fn ai_section(store: AppStore) -> impl IntoElement {
     let expanded = signal(false);
     settings_section("settings_ai_header").child(
-        grouped_card(16.0)
-            .child(ai_summary_row(
-                "settings-ai-provider-row",
-                "settings_provider",
-                Icon::Sparkles,
-                expanded,
-                move || {
-                    ai_protocol_display_name(
-                        store.ai_config.with(|config| config.protocol),
-                        store.locale.get(),
-                    )
-                },
-            ))
-            .child(list_divider())
-            .child(ai_summary_row(
-                "settings-ai-key-row",
-                "settings_api_key",
-                Icon::KeyRound,
-                expanded,
-                move || {
-                    if store
-                        .ai_config
-                        .with(|config| config.api_key.trim().is_empty())
-                    {
-                        t!("settings_not_set")
-                    } else {
-                        t!("settings_configured")
-                    }
-                },
-            ))
-            .child(when(expanded, || {
-                view().child(list_divider()).child(ai_configuration())
-            })),
+        grouped_card(16.0).child(collapsible_section(
+            expanded,
+            view()
+                .child(ai_summary_row(
+                    "settings-ai-provider-row",
+                    "settings_provider",
+                    Icon::Sparkles,
+                    expanded,
+                    move || {
+                        ai_protocol_display_name(
+                            store.ai_config.with(|config| config.protocol),
+                            store.locale.get(),
+                        )
+                    },
+                ))
+                .child(list_divider())
+                .child(ai_summary_row(
+                    "settings-ai-key-row",
+                    "settings_api_key",
+                    Icon::KeyRound,
+                    expanded,
+                    move || {
+                        if store
+                            .ai_config
+                            .with(|config| config.api_key.trim().is_empty())
+                        {
+                            t!("settings_not_set")
+                        } else {
+                            t!("settings_configured")
+                        }
+                    },
+                )),
+            view().child(list_divider()).child(ai_configuration()),
+        )),
     )
 }
 
@@ -250,23 +252,32 @@ fn ai_summary_row(
     expanded: Signal<bool>,
     value: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
-    row_button(id)
-        .on_press(move || toggle_drawer(expanded))
-        .child(icon_tile(
-            icon,
-            16.0,
-            30.0,
-            8.0,
-            || theme().accent,
-            || theme().primary,
-        ))
-        .child(row_label(label_key))
-        .child(
-            text(value)
-                .text_size(px(15.0))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(drawer_chevron(expanded))
+    disclosure_trigger(
+        expanded,
+        id,
+        move || Some(t!(label_key).into()),
+        DisclosureTriggerStyle::SettingsRow,
+        view()
+            .flex_1()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(icon_tile(
+                icon,
+                16.0,
+                30.0,
+                8.0,
+                || theme().accent,
+                || theme().primary,
+            ))
+            .child(row_label(label_key))
+            .child(
+                text(value)
+                    .text_size(px(15.0))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(drawer_chevron(expanded)),
+    )
 }
 
 #[component]
@@ -478,33 +489,31 @@ fn diagnostics_section(store: AppStore) -> impl IntoElement {
                         ),
                 ),
         )
-        .child(
-            button()
-                .test_id("settings-weather-source-btn")
-                .accessibility_label(move || Some(t!("settings_weather_source").into()))
-                .flex_row()
-                .items_start()
-                .gap_1()
-                .px_1()
-                .pt_2()
-                .min_h(px(44.0))
-                .rounded_md()
-                .hover(|style| style.bg(|| theme().muted))
-                .active(|style| style.bg(|| theme().accent))
-                .focus_visible(|style| style.outline(px(2.0)).outline_color(|| theme().ring))
-                .on_press(move || toggle_drawer(weather_expanded))
-                .child(
-                    text(move || {
-                        let provider = weather_display_name(store.weather_provider.get());
-                        format!("FieldSafety 0.1 · Weather: {provider}")
-                    })
-                    .min_w(px(0.0))
-                    .text_xs()
-                    .text_color(text_subtle),
-                )
-                .child(drawer_chevron(weather_expanded)),
-        )
-        .child(when(weather_expanded, move || weather_options(store)))
+        .child(collapsible_section(
+            weather_expanded,
+            disclosure_trigger(
+                weather_expanded,
+                "settings-weather-source-btn",
+                move || Some(t!("settings_weather_source").into()),
+                DisclosureTriggerStyle::WeatherSource,
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        text(move || {
+                            let provider = weather_display_name(store.weather_provider.get());
+                            format!("FieldSafety 0.1 · Weather: {provider}")
+                        })
+                        .min_w(px(0.0))
+                        .text_xs()
+                        .text_color(text_subtle),
+                    )
+                    .child(drawer_chevron(weather_expanded)),
+            ),
+            weather_options(store),
+        ))
 }
 
 fn weather_options(store: AppStore) -> impl IntoElement {
@@ -727,11 +736,4 @@ fn drawer_chevron(expanded: Signal<bool>) -> impl IntoElement {
         16.0,
         text_subtle,
     )
-}
-
-fn toggle_drawer(expanded: Signal<bool>) {
-    if !reduce_motion() {
-        animate_layout(LayoutAnimation::EASE_IN_EASE_OUT);
-    }
-    expanded.update(|open| *open = !*open);
 }

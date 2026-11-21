@@ -1008,6 +1008,65 @@ fn settings_radio_groups_tab_to_the_selection_and_select_with_arrows() -> Result
 }
 
 #[test]
+fn settings_disclosures_report_expanded_state_for_ai_and_weather() -> Result<(), String> {
+    let mut app = start::<SettingsHarness>(storage(true), no_network())?;
+    open_settings(&mut app)?;
+
+    for id in ["settings-ai-provider-row", "settings-ai-key-row"] {
+        assert_eq!(
+            app.screen()
+                .accessibility_state(&format!("id:{id}"))?
+                .expanded,
+            Some(false)
+        );
+    }
+    app.press("id:settings-ai-key-row")?;
+    assert!(app.screen().matches("id:ai-key-input")?);
+    for id in ["settings-ai-provider-row", "settings-ai-key-row"] {
+        assert_eq!(
+            app.screen()
+                .accessibility_state(&format!("id:{id}"))?
+                .expanded,
+            Some(true)
+        );
+    }
+    app.press("id:settings-ai-provider-row")?;
+    for id in ["settings-ai-provider-row", "settings-ai-key-row"] {
+        assert_eq!(
+            app.screen()
+                .accessibility_state(&format!("id:{id}"))?
+                .expanded,
+            Some(false)
+        );
+    }
+    app.wait_for_gone("id:ai-key-input", Duration::from_secs(2))?;
+
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-weather-source-btn")?
+            .expanded,
+        Some(false)
+    );
+    app.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-weather-source-btn")?
+            .expanded,
+        Some(true)
+    );
+    assert!(app.screen().matches("id:provider-fixture")?);
+    app.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-weather-source-btn")?
+            .expanded,
+        Some(false)
+    );
+    app.wait_for_gone("id:provider-fixture", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
 fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result<(), String> {
     let storage = storage(false);
     let network = weather_network();

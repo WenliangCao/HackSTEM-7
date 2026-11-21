@@ -230,9 +230,21 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
     assert!(app.shows("Offline advisor · no network needed"));
     assert!(!app.shows("Offline Deterministic"));
     assert!(!app.screen().matches("id:guidance-what")?);
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:explain-toggle-btn")?
+            .expanded,
+        Some(false)
+    );
 
     app.press("id:explain-toggle-btn")?;
     assert!(app.screen().matches("id:guidance-what")?);
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:explain-toggle-btn")?
+            .expanded,
+        Some(true)
+    );
     assert!(app.screen().matches("id:guidance-why")?);
     assert!(app.screen().matches("id:guidance-who")?);
     assert!(
@@ -241,6 +253,14 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
             .iter()
             .any(|text| text.contains("Allow time to reach safety"))
     );
+    app.press("id:explain-toggle-btn")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:explain-toggle-btn")?
+            .expanded,
+        Some(false)
+    );
+    app.wait_for_gone("id:guidance-what", Duration::from_secs(2))?;
     Ok(())
 }
 
@@ -296,9 +316,29 @@ fn task_factors_reflect_recommended_window_without_contradicting_go() -> Result<
     );
     assert!(!app.screen().matches("id:window-metric-VisibilityMinM")?);
     assert!(!app.screen().matches("id:window-metric-SnowfallCmH")?);
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:factors-within-limits-row")?
+            .expanded,
+        Some(false)
+    );
 
     app.press("id:factors-within-limits-row")?;
     app.wait_for("id:window-metric-TemperatureMinC")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:factors-within-limits-row")?
+            .expanded,
+        Some(true)
+    );
+    app.press("id:factors-within-limits-row")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:factors-within-limits-row")?
+            .expanded,
+        Some(false)
+    );
+    app.wait_for_gone("id:window-metric-TemperatureMinC", Duration::from_secs(2))?;
 
     app.press("id:task-context-row")?;
     app.wait_for("id:task-sheet-close-btn")?;
