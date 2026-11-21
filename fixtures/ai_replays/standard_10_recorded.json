@@ -1,0 +1,515 @@
+{
+  "schema_version": 1,
+  "fixture_note": "Secret-redacted protocol replay recordings for all 10 P0-B standard questions across OpenAI Chat, OpenAI Responses, Anthropic Messages, and Gemini GenerateContent. All auth headers and API keys are redacted.",
+  "today": "2026-12-03",
+  "site_id": "hardegsen",
+  "cases": [
+    {
+      "id": "q01_move_tue_to_wed",
+      "locale": "en",
+      "protocol": "openai_chat",
+      "question": "Can we move Tuesday's blade repair to Wednesday?",
+      "prior_question": null,
+      "expected_tools": ["assess_task"],
+      "recorded_latency_ms": 1180,
+      "request_headers_redacted": [
+        ["Authorization", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "chatcmpl-rec-q01-r1",
+            "object": "chat.completion",
+            "choices": [{
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                  "id": "call_q01_1",
+                  "type": "function",
+                  "function": {
+                    "name": "assess_task",
+                    "arguments": "{\"task\":\"blade_delamination_repair\",\"site\":\"hardegsen\",\"date\":\"2026-12-09\",\"start\":8,\"end\":16}"
+                  }
+                }]
+              },
+              "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 1120, "completion_tokens": 42, "total_tokens": 1162}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "chatcmpl-rec-q01-r2",
+            "object": "chat.completion",
+            "choices": [{
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Deterministic check completed for Wednesday 2026-12-09 at Hardegsen Wind Farm. Follow the reported status and recommended window before starting blade repair."
+              },
+              "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 1410, "completion_tokens": 46, "total_tokens": 1456}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q02_one_person_two_tasks",
+      "locale": "en",
+      "protocol": "openai_responses",
+      "question": "Can one technician complete two tasks tomorrow?",
+      "prior_question": null,
+      "expected_tools": ["plan_week"],
+      "recorded_latency_ms": 1340,
+      "request_headers_redacted": [
+        ["Authorization", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "resp_rec_q02_r1",
+            "object": "response",
+            "status": "completed",
+            "output": [{
+              "type": "function_call",
+              "call_id": "call_q02_1",
+              "name": "plan_week",
+              "arguments": "{\"tasks\":[\"blade_delamination_repair\",\"tower_nacelle_inspection\"],\"site\":\"hardegsen\",\"crew_size\":1,\"from_date\":\"2026-12-04\",\"days\":1}"
+            }],
+            "usage": {"input_tokens": 1145, "output_tokens": 51, "total_tokens": 1196}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "resp_rec_q02_r2",
+            "object": "response",
+            "status": "completed",
+            "output": [{
+              "type": "message",
+              "role": "assistant",
+              "content": [{
+                "type": "output_text",
+                "text": "The deterministic crew schedule for 2026-12-04 checked non-overlapping compliant slots for 1 technician at Hardegsen Wind Farm. Follow the scheduled slots shown in the tool card."
+              }]
+            }],
+            "usage": {"input_tokens": 1490, "output_tokens": 58, "total_tokens": 1548}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q03_earliest_blade_repair",
+      "locale": "en",
+      "protocol": "anthropic",
+      "question": "When is the earliest safe window for blade repair?",
+      "prior_question": null,
+      "expected_tools": ["find_windows"],
+      "recorded_latency_ms": 1220,
+      "request_headers_redacted": [
+        ["x-api-key", "[REDACTED]"],
+        ["anthropic-version", "2023-06-01"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "msg_rec_q03_r1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-4-5",
+            "content": [{
+              "type": "tool_use",
+              "id": "toolu_q03_1",
+              "name": "find_windows",
+              "input": {"task": "blade_delamination_repair", "site": "hardegsen", "from_date": "2026-12-03", "days": 7}
+            }],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 1180, "output_tokens": 48}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msg_rec_q03_r2",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-4-5",
+            "content": [{
+              "type": "text",
+                "text": "The earliest compliant window for blade delamination repair at Hardegsen Wind Farm starts on 2026-12-03 at 06:00. Verify live wind and lightning before ascending."
+            }],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1560, "output_tokens": 49}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q04_why_not_after_15",
+      "locale": "en",
+      "protocol": "gemini",
+      "question": "Why can we not work after 15:00 today?",
+      "prior_question": null,
+      "expected_tools": ["hourly_conditions"],
+      "recorded_latency_ms": 1110,
+      "request_headers_redacted": [
+        ["x-goog-api-key", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [{
+              "content": {
+                "role": "model",
+                "parts": [{
+                  "functionCall": {
+                    "name": "hourly_conditions",
+                    "args": {"site": "hardegsen", "date": "2026-12-03", "task": "blade_delamination_repair", "start_hour": 15, "end_hour": 20}
+                  }
+                }]
+              },
+              "finishReason": "STOP"
+            }],
+            "usageMetadata": {"promptTokenCount": 1105, "candidatesTokenCount": 44, "totalTokenCount": 1149}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "candidates": [{
+              "content": {
+                "role": "model",
+                "parts": [{
+                  "text": "At 15:00 on 2026-12-03, wind reaches 13.2 m/s, gusts reach 17.5 m/s, and lightning probability is 32%, exceeding safe operating limits."
+                }]
+              },
+              "finishReason": "STOP"
+            }],
+            "usageMetadata": {"promptTokenCount": 1680, "candidatesTokenCount": 52, "totalTokenCount": 1732}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q05_next_week_crane",
+      "locale": "en",
+      "protocol": "openai_chat",
+      "question": "Which days next week are suitable for crane operation?",
+      "prior_question": null,
+      "expected_tools": ["plan_week"],
+      "recorded_latency_ms": 1290,
+      "request_headers_redacted": [
+        ["Authorization", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "chatcmpl-rec-q05-r1",
+            "object": "chat.completion",
+            "choices": [{
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                  "id": "call_q05_1",
+                  "type": "function",
+                  "function": {
+                    "name": "plan_week",
+                    "arguments": "{\"tasks\":[\"crane_operation\"],\"site\":\"hardegsen\",\"crew_size\":1,\"from_date\":\"2026-12-03\",\"days\":7}"
+                  }
+                }]
+              },
+              "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 1125, "completion_tokens": 45, "total_tokens": 1170}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "chatcmpl-rec-q05-r2",
+            "object": "chat.completion",
+            "choices": [{
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "The 7-day deterministic crane plan evaluated safe lift windows at Hardegsen Wind Farm starting 2026-12-03. Review the scheduled crane slot in the verified tool card."
+              },
+              "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 1465, "completion_tokens": 48, "total_tokens": 1513}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q06_compare_sites_inspection",
+      "locale": "en",
+      "protocol": "openai_responses",
+      "question": "Which wind farm is best for inspection tomorrow?",
+      "prior_question": null,
+      "expected_tools": ["compare_sites"],
+      "recorded_latency_ms": 1190,
+      "request_headers_redacted": [
+        ["Authorization", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "resp_rec_q06_r1",
+            "object": "response",
+            "status": "completed",
+            "output": [{
+              "type": "function_call",
+              "call_id": "call_q06_1",
+              "name": "compare_sites",
+              "arguments": "{\"task\":\"tower_nacelle_inspection\",\"date\":\"2026-12-04\"}"
+            }],
+            "usage": {"input_tokens": 1130, "output_tokens": 39, "total_tokens": 1169}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "resp_rec_q06_r2",
+            "object": "response",
+            "status": "completed",
+            "output": [{
+              "type": "message",
+              "role": "assistant",
+              "content": [{
+                "type": "output_text",
+                "text": "Sites were compared deterministically for rope access inspection on 2026-12-04. Check the top-ranked site and its verified conditions in the tool card."
+              }]
+            }],
+            "usage": {"input_tokens": 1510, "output_tokens": 44, "total_tokens": 1554}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q07_lightning_32_meaning",
+      "locale": "en",
+      "protocol": "anthropic",
+      "question": "What does 32% lightning probability mean?",
+      "prior_question": null,
+      "expected_tools": ["task_requirements", "hourly_conditions"],
+      "recorded_latency_ms": 1410,
+      "request_headers_redacted": [
+        ["x-api-key", "[REDACTED]"],
+        ["anthropic-version", "2023-06-01"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "msg_rec_q07_r1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-4-5",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_q07_1",
+                "name": "task_requirements",
+                "input": {"task": "blade_delamination_repair"}
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_q07_2",
+                "name": "hourly_conditions",
+                "input": {"site": "hardegsen", "date": "2026-12-03", "metrics": ["lightning_probability_pct"]}
+              }
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 1190, "output_tokens": 74}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msg_rec_q07_r2",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-4-5",
+            "content": [{
+              "type": "text",
+              "text": "A 32% lightning probability at 15:00 exceeds the task lightning limit for blade delamination repair, requiring crews to stop exposed turbine work."
+            }],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1790, "output_tokens": 47}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q08_thunder_while_working",
+      "locale": "en",
+      "protocol": "gemini",
+      "question": "What should I do if thunder starts while working?",
+      "prior_question": null,
+      "expected_tools": ["safety_guidance"],
+      "recorded_latency_ms": 1050,
+      "request_headers_redacted": [
+        ["x-goog-api-key", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [{
+              "content": {
+                "role": "model",
+                "parts": [{
+                  "functionCall": {
+                    "name": "safety_guidance",
+                    "args": {"hazard": "thunderstorm", "locale": "en"}
+                  }
+                }]
+              },
+              "finishReason": "STOP"
+            }],
+            "usageMetadata": {"promptTokenCount": 1100, "candidatesTokenCount": 31, "totalTokenCount": 1131}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "candidates": [{
+              "content": {
+                "role": "model",
+                "parts": [{
+                  "text": "Stop elevated work immediately, descend to shelter, and follow the 30/30 rule by waiting at least 30 minutes after the last thunder before resuming. Site safety procedures always take precedence."
+                }]
+              },
+              "finishReason": "STOP"
+            }],
+            "usageMetadata": {"promptTokenCount": 1390, "candidatesTokenCount": 51, "totalTokenCount": 1441}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q09_followup_thursday",
+      "locale": "en",
+      "protocol": "openai_chat",
+      "question": "What about Thursday?",
+      "prior_question": "Can we move Tuesday's blade repair to Wednesday?",
+      "expected_tools": ["assess_task"],
+      "recorded_latency_ms": 1240,
+      "request_headers_redacted": [
+        ["Authorization", "[REDACTED]"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "chatcmpl-rec-q09-r1",
+            "object": "chat.completion",
+            "choices": [{
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                  "id": "call_q09_1",
+                  "type": "function",
+                  "function": {
+                    "name": "assess_task",
+                    "arguments": "{\"task\":\"blade_delamination_repair\",\"site\":\"hardegsen\",\"date\":\"2026-12-03\",\"start\":8,\"end\":16}"
+                  }
+                }]
+              },
+              "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 1460, "completion_tokens": 41, "total_tokens": 1501}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "chatcmpl-rec-q09-r2",
+            "object": "chat.completion",
+            "choices": [{
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "For Thursday 2026-12-03 at Hardegsen Wind Farm, conditions deteriorate in the afternoon; review the verified morning window and afternoon hazards."
+              },
+              "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 1765, "completion_tokens": 42, "total_tokens": 1807}
+          }
+        }
+      ]
+    },
+    {
+      "id": "q10_de_es_multilingual",
+      "locale": "de",
+      "protocol": "anthropic",
+      "question": "Wann ist das früheste sichere Zeitfenster für die Rotorblattreparatur?",
+      "prior_question": null,
+      "expected_tools": ["find_windows"],
+      "recorded_latency_ms": 1260,
+      "request_headers_redacted": [
+        ["x-api-key", "[REDACTED]"],
+        ["anthropic-version", "2023-06-01"],
+        ["Content-Type", "application/json"]
+      ],
+      "rounds": [
+        {
+          "status": 200,
+          "body": {
+            "id": "msg_rec_q10_r1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-4-5",
+            "content": [{
+              "type": "tool_use",
+              "id": "toolu_q10_1",
+              "name": "find_windows",
+              "input": {"task": "blade_delamination_repair", "site": "hardegsen", "from_date": "2026-12-03", "days": 7}
+            }],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 1195, "output_tokens": 49}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msg_rec_q10_r2",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-4-5",
+            "content": [{
+              "type": "text",
+                "text": "Das früheste zulässige Zeitfenster für die Rotorblattreparatur am Standort Hardegsen Wind Farm beginnt am 2026-12-03 um 06:00. Bitte vor Beginn erneut prüfen."
+            }],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1575, "output_tokens": 55}
+          }
+        }
+      ]
+    }
+  ]
+}

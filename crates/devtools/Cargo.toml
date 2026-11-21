@@ -28,3 +28,7 @@ path = "src/bin/mwe_probe.rs"
 [[bin]]
 name = "thresholds-import"
 path = "src/bin/thresholds_import.rs"
+
+[[bin]]
+name = "llm-mock"
+path = "src/bin/llm_mock.rs"

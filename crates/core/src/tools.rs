@@ -1,0 +1,881 @@
+//! Pure, deterministic Safety Copilot tools.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike};
+use serde_json::{Value, json};
+
+use crate::config::TasksConfig;
+use crate::evaluator::{
+    effective_working_hours, evaluate, evaluate_hour, find_windows_within,
+    post_window_hazards, window_factor_readings,
+};
+use crate::model::{
+    Action, AssessmentReport, EvalOptions, ExtraThresholdBound, ForecastSeries, HourlyWeather,
+    LocaleCode, MetricKind, MetricStatus, PlannedPeriod, RiskLevel, Role,
+    Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound, ThresholdDirection, TimeWindow,
+};
+use crate::planner::{configured_manager_tasks, plan_week};
+use crate::tool_types::{ToolExecutionOutput, ToolSpecDescriptor};
+
+pub struct ToolContext<'a> {
+    pub sites: &'a [Site],
+    pub forecasts: &'a BTreeMap<String, ForecastSeries>,
+    pub default_site_id: &'a str,
+    pub default_task_id: &'a TaskId,
+    pub tasks: &'a TasksConfig,
+    pub role: Role,
+    pub locale: LocaleCode,
+    pub today: NaiveDate,
+    pub eval_options: EvalOptions,
+}
+
+const TOOL_NAMES: [&str; 7] = [
+    "assess_task",
+    "find_windows",
+    "plan_week",
+    "compare_sites",
+    "hourly_conditions",
+    "task_requirements",
+    "safety_guidance",
+];
+
+const STANDARD_METRICS: [MetricKind; 9] = [
+    MetricKind::WindSpeedMs,
+    MetricKind::WindGustMs,
+    MetricKind::LightningProbabilityPct,
+    MetricKind::PrecipitationMmH,
+    MetricKind::TemperatureMinC,
+    MetricKind::TemperatureMaxC,
+    MetricKind::RelativeHumidityPct,
+    MetricKind::VisibilityMinM,
+    MetricKind::SnowfallCmH,
+];
+
+/// Describe all deterministic tools using JSON Schema parameters.
+pub fn tool_descriptors(
+    tasks: &TasksConfig,
+    sites: &[Site],
+    extra_metrics: &[String],
+) -> Vec<ToolSpecDescriptor> {
+    let task_ids: Vec<_> = tasks
+        .tasks
+        .iter()
+        .map(|task| task.id.slug().to_owned())
+        .collect();
+    let site_ids: Vec<_> = sites.iter().map(|site| site.id.clone()).collect();
+    let extras: Vec<_> = extra_metrics
+        .iter()
+        .cloned()
+        .chain(
+            tasks
+                .tasks
+                .iter()
+                .flat_map(|task| task.thresholds.extra.keys().cloned()),
+        )
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let task_field = || {
+        json!({"type":"string", "description":format!("Configured task slug; available: {}", task_ids.join(", ")), "enum":task_ids})
+    };
+    let site_field = || {
+        json!({"type":"string", "description":format!("Site ID; available: {}", site_ids.join(", ")), "enum":site_ids})
+    };
+    let metrics_field = || {
+        let mut names: Vec<String> = STANDARD_METRICS
+            .iter()
+            .map(|metric| metric.canonical_field().to_owned())
+            .collect();
+        names.extend(extras.clone());
+        names.sort();
+        names.dedup();
+        json!({"type":"array", "items":{"type":"string", "enum":names}, "description":format!("Metric names, including configured extra variables: {}", extras.join(", "))})
+    };
+    let object = |properties: Value, required: &[&str]| {
+        json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false})
+    };
+    let task_site = |with_date: bool| {
+        let mut fields = serde_json::Map::new();
+        fields.insert("task".into(), task_field());
+        fields.insert("site".into(), site_field());
+        if with_date {
+            fields.insert("date".into(), json!({"type":"string", "format":"date"}));
+        }
+        Value::Object(fields)
+    };
+    vec![
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[0].into(),
+            description: format!("Evaluate a task against a forecast. Available tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
+            parameters_schema: object(json!({"task":task_field(), "site":site_field(), "date":{"type":"string","format":"date"}, "start":{"oneOf":[{"type":"integer","minimum":0,"maximum":23},{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"}]}, "end":{"oneOf":[{"type":"integer","minimum":1,"maximum":24},{"type":"string","pattern":"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$"}]} }), &[]),
+        },
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[1].into(),
+            description: "Find forecast windows that meet a task's consecutive-hours and working-hours requirements.".into(),
+            parameters_schema: object(json!({"task":task_field(), "site":site_field(), "from_date":{"type":"string","format":"date"}, "days":{"type":"integer","minimum":1,"maximum":7}}), &[]),
+        },
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[2].into(),
+            description: format!("Create a deterministic weekly crew plan. Tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
+            parameters_schema: object(json!({"tasks":{"type":"array","items":task_field()}, "site":site_field(), "crew_size":{"type":"integer","minimum":1}, "from_date":{"type":"string","format":"date"}, "days":{"type":"integer","minimum":1,"maximum":7}}), &[]),
+        },
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[3].into(),
+            description: "Compare the same task's deterministic assessment across configured sites.".into(),
+            parameters_schema: object(task_site(true), &["task"]),
+        },
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[4].into(),
+            description: format!("Inspect hourly conditions and configured thresholds. Standard and extra metrics include: {}.", extras.join(", ")),
+            parameters_schema: object(json!({"site":site_field(), "date":{"type":"string","format":"date"}, "metrics":metrics_field(), "start_hour":{"type":"integer","minimum":0,"maximum":23}, "end_hour":{"type":"integer","minimum":1,"maximum":24}, "task":task_field()}), &[]),
+        },
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[5].into(),
+            description: format!("Return configured limits, working hours and hazard rationales. Available task slugs: {}.", task_ids.join(", ")),
+            parameters_schema: object(json!({"task":task_field()}), &["task"]),
+        },
+        ToolSpecDescriptor {
+            name: TOOL_NAMES[6].into(),
+            description: "Return curated field safety guidance for a named hazard.".into(),
+            parameters_schema: object(json!({"hazard":{"type":"string","description":"Hazard topic such as lightning, wind, precipitation, temperature, icing or visibility"}, "locale":{"type":"string","enum":["en","de","es"]}}), &["hazard"]),
+        },
+    ]
+}
+
+/// Execute one deterministic tool. Invalid tool names and input never panic.
+pub fn execute_tool(name: &str, args: &Value, ctx: &ToolContext<'_>) -> ToolExecutionOutput {
+    let result = match name {
+        "assess_task" => assess_task(args, ctx),
+        "find_windows" => find_windows_tool(args, ctx),
+        "plan_week" => plan_week_tool(args, ctx),
+        "compare_sites" => compare_sites(args, ctx),
+        "hourly_conditions" => hourly_conditions(args, ctx),
+        "task_requirements" => task_requirements(args, ctx),
+        "safety_guidance" => safety_guidance(args, ctx),
+        _ => Err(format!("unknown tool: {name}")),
+    };
+    match result {
+        Ok(output) => output,
+        Err(error) => failure(name, error, ctx.locale),
+    }
+}
+
+fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let task = task_arg(args, ctx, false)?;
+    let site_id = string_arg(args, "site")?.unwrap_or(ctx.default_site_id);
+    let date = date_arg(args, "date", ctx.today)?;
+    let start = args
+        .get("start")
+        .map(|value| parse_hour(value, "start"))
+        .transpose()?
+        .unwrap_or(8);
+    let end_default = (start + 8).min(24);
+    let end = args
+        .get("end")
+        .map(|value| parse_hour(value, "end"))
+        .transpose()?
+        .unwrap_or(end_default);
+    if end <= start {
+        return Err("end must be later than start".into());
+    }
+    let forecast = forecast_arg(ctx, site_id)?;
+    let planned = PlannedPeriod {
+        start: date
+            .and_hms_opt(start, 0, 0)
+            .ok_or("start hour is out of range")?,
+        end: if end == 24 {
+            date.checked_add_signed(Duration::days(1))
+                .and_then(|next| next.and_hms_opt(0, 0, 0))
+                .ok_or("end date is out of range")?
+        } else {
+            date.and_hms_opt(end, 0, 0).ok_or("end hour is out of range")?
+        },
+    };
+    let report = evaluate(forecast, ctx.role, task, planned, ctx.eval_options);
+    let factors = window_factor_readings(&report);
+    let blocking = post_window_hazards(&report);
+    let window = report.recommended_window.as_ref();
+    let data = json!({
+        "task": task.id.slug(), "task_name": task.name, "site": site_id,
+        "date": date, "planned_start": planned.start, "planned_end": planned.end,
+        "action": report.action, "risk_level": report.risk_level,
+        "recommended_window": window.map(window_json),
+        "primary_hazards": report.primary_hazards,
+        "extra_hazards": report.extra_hazards,
+        "has_data_gaps": report.has_data_gaps,
+        "caution_reasons": report.caution_reasons,
+        "cache_age_hours": report.cache_age_hours,
+        "is_stale": report.is_stale,
+        "uses_estimated_lightning": report.uses_estimated_lightning,
+        "expected_improvement_at": report.expected_improvement_at,
+        "worst_readings": factors,
+        "blocking_readings": blocking,
+    });
+    let (title_en, title_de, title_es) = assessment_titles(task, date, start, end);
+    let summary_en = format!("{}: {:?} ({:?}).", task.name, report.action, report.risk_level);
+    let summary_de = format!("{}: {:?} (Risiko: {:?}).", task.name, report.action, report.risk_level);
+    let summary_es = format!("{}: {:?} (riesgo: {:?}).", task.name, report.action, report.risk_level);
+    Ok(success(
+        "assess_task",
+        LocalizedText {
+            titles: [title_en, title_de, title_es],
+            summaries: [summary_en, summary_de, summary_es],
+        },
+        Some(report.action),
+        data,
+    ))
+}
+
+fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let task = task_arg(args, ctx, true)?;
+    let site_id = string_arg(args, "site")?.unwrap_or(ctx.default_site_id);
+    let from_date = date_arg(args, "from_date", ctx.today)?;
+    let days = usize_arg(args, "days")?.unwrap_or(7).clamp(1, 7);
+    let forecast = forecast_arg(ctx, site_id)?;
+    let required = task.min_consecutive_hours.unwrap_or(8).max(1);
+    let working_hours = effective_working_hours(task, ctx.eval_options);
+    let mut windows = Vec::new();
+    let mut has_data_gaps = false;
+    for offset in 0..days {
+        let Some(date) = from_date.checked_add_signed(Duration::days(offset as i64)) else {
+            continue;
+        };
+        let evaluated: Vec<_> = forecast
+            .hours
+            .iter()
+            .filter(|hour| hour.local_time.date() == date)
+            .map(|hour| evaluate_hour(hour, task))
+            .collect();
+        has_data_gaps |= evaluated.iter().any(|hour| !hour.missing_data.is_empty());
+        windows.extend(find_windows_within(&evaluated, required, working_hours));
+    }
+    windows.sort_by_key(|window| (window.start, window.has_warn));
+    let best = windows
+        .iter()
+        .min_by_key(|window| (window.has_warn, std::cmp::Reverse(window.hours), window.start));
+    let earliest = windows.iter().min_by_key(|window| window.start);
+    let data = json!({
+        "task": task.id.slug(), "site": site_id, "from_date": from_date, "days": days,
+        "min_consecutive_hours": required, "window_count": windows.len(),
+        "earliest_window": earliest.map(window_json), "best_window": best.map(window_json),
+        "windows": windows.iter().map(window_json).collect::<Vec<_>>(),
+        "has_data_gaps": has_data_gaps,
+    });
+    Ok(success(
+        "find_windows",
+        LocalizedText {
+            titles: [
+                format!("Found {} windows for {}", windows.len(), task.name),
+                format!("{} Zeitfenster für {} gefunden", windows.len(), task.name),
+                format!("Se encontraron {} ventanas para {}", windows.len(), task.name),
+            ],
+            summaries: [
+                format!("{} qualifying window(s).", windows.len()),
+                format!("{} passende(s) Zeitfenster.", windows.len()),
+                format!("{} ventana(s) válida(s).", windows.len()),
+            ],
+        },
+        Some(if windows.is_empty() { Action::NoGo } else { Action::Go }),
+        data,
+    ))
+}
+
+fn plan_week_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let site_id = string_arg(args, "site")?.unwrap_or(ctx.default_site_id);
+    let forecast = forecast_arg(ctx, site_id)?;
+    let tasks = if let Some(raw) = args.get("tasks") {
+        let values = raw
+            .as_array()
+            .ok_or("tasks must be an array of task slugs")?;
+        let mut selected = Vec::with_capacity(values.len());
+        for value in values {
+            let slug = value.as_str().ok_or("each tasks[] item must be a task slug")?;
+            selected.push(
+                ctx.tasks
+                    .find_by_slug(slug)
+                    .ok_or_else(|| format!("unknown task: {slug}"))?
+                    .clone(),
+            );
+        }
+        selected
+    } else {
+        configured_manager_tasks(ctx.tasks)
+    };
+    let crew_size = usize_arg(args, "crew_size")?.unwrap_or(1).max(1);
+    let start_date = date_arg(args, "from_date", ctx.today)?;
+    let days = usize_arg(args, "days")?.unwrap_or(7).clamp(1, 7);
+    let plan = plan_week(
+        forecast,
+        &tasks,
+        crew_size,
+        start_date,
+        days,
+        ctx.eval_options,
+    );
+    let data = json!({
+        "site": plan.site_id, "site_name": plan.site_name, "crew_size": plan.crew_size,
+        "start_date": plan.start_date, "days": plan.days,
+        "scheduled": plan.scheduled, "by_day": plan.by_day,
+        "unscheduled": plan.unscheduled,
+    });
+    let verdict = if plan.scheduled.is_empty() {
+        Action::NoGo
+    } else if plan.unscheduled.is_empty() {
+        Action::Go
+    } else {
+        Action::Delay
+    };
+    Ok(success(
+        "plan_week",
+        LocalizedText {
+            titles: ["Weekly crew plan".into(), "Wöchentlicher Einsatzplan".into(), "Plan semanal de equipo".into()],
+            summaries: [
+                format!("Scheduled {} task(s); {} unscheduled.", plan.scheduled.len(), plan.unscheduled.len()),
+                format!("{} Aufgabe(n) eingeplant; {} nicht eingeplant.", plan.scheduled.len(), plan.unscheduled.len()),
+                format!("{} tarea(s) programada(s); {} sin programar.", plan.scheduled.len(), plan.unscheduled.len()),
+            ],
+        },
+        Some(verdict),
+        data,
+    ))
+}
+
+fn compare_sites(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let task = task_arg(args, ctx, true)?;
+    let date = date_arg(args, "date", ctx.today)?;
+    let mut comparisons = Vec::new();
+    for site in ctx.sites {
+        let Some(forecast) = ctx.forecasts.get(&site.id) else {
+            continue;
+        };
+        let report = evaluate(
+            forecast,
+            ctx.role,
+            task,
+            planned_day(date)?,
+            ctx.eval_options,
+        );
+        comparisons.push((site, report));
+    }
+    comparisons.sort_by(|(left_site, left), (right_site, right)| {
+        compare_rank(left)
+            .cmp(&compare_rank(right))
+            .then_with(|| {
+                right
+                    .recommended_window
+                    .as_ref()
+                    .map_or(0, |window| window.hours)
+                    .cmp(&left.recommended_window.as_ref().map_or(0, |window| window.hours))
+            })
+            .then_with(|| max_wind(left).total_cmp(&max_wind(right)))
+            .then_with(|| left_site.id.cmp(&right_site.id))
+    });
+    let best_site = comparisons.first().map(|(site, _)| site.id.as_str());
+    let best_action = comparisons.first().map(|(_, report)| report.action);
+    let sites_json: Vec<_> = comparisons
+        .iter()
+        .map(|(site, report)| {
+            json!({
+                "site_id": site.id, "site_name": site.name, "action": report.action,
+                "risk_level": report.risk_level,
+                "recommended_window": report.recommended_window.as_ref().map(window_json),
+                "primary_hazards": report.primary_hazards,
+                "has_data_gaps": report.has_data_gaps,
+            })
+        })
+        .collect();
+    let data = json!({"task":task.id.slug(), "date":date, "best_site":best_site, "sites":sites_json});
+    Ok(success(
+        "compare_sites",
+        LocalizedText {
+            titles: ["Site comparison".into(), "Standortvergleich".into(), "Comparación de sitios".into()],
+            summaries: [
+                best_site.map_or_else(|| "No site forecast available.".into(), |site| format!("Best available site: {site}.")),
+                best_site.map_or_else(|| "Keine Standortprognose verfügbar.".into(), |site| format!("Bester verfügbarer Standort: {site}.")),
+                best_site.map_or_else(|| "No hay pronósticos de sitios disponibles.".into(), |site| format!("Mejor sitio disponible: {site}.")),
+            ],
+        },
+        best_action,
+        data,
+    ))
+}
+
+fn hourly_conditions(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let site_id = string_arg(args, "site")?.unwrap_or(ctx.default_site_id);
+    let date = date_arg(args, "date", ctx.today)?;
+    let task = task_arg(args, ctx, false)?;
+    let forecast = forecast_arg(ctx, site_id)?;
+    let start_hour = usize_arg(args, "start_hour")?.unwrap_or(0).min(23) as u32;
+    let end_hour = usize_arg(args, "end_hour")?.unwrap_or(24).min(24) as u32;
+    if end_hour <= start_hour {
+        return Err("end_hour must be later than start_hour".into());
+    }
+    let metric_names = requested_metrics(args, forecast, task)?;
+    let hours: Vec<_> = forecast
+        .hours
+        .iter()
+        .filter(|hour| {
+            hour.local_time.date() == date
+                && hour.local_time.hour() >= start_hour
+                && hour.local_time.hour() < end_hour
+        })
+        .map(|hour| hour_json(hour, task, &metric_names))
+        .collect();
+    let thresholds = metric_names
+        .iter()
+        .map(|name| (name.clone(), threshold_json(name, &task.thresholds)))
+        .collect::<serde_json::Map<_, _>>();
+    let data = json!({"site":site_id, "date":date, "task":task.id.slug(), "metrics":metric_names, "hours":hours, "thresholds":thresholds});
+    let count = forecast.hours.iter().filter(|hour| hour.local_time.date() == date).count();
+    Ok(success(
+        "hourly_conditions",
+        LocalizedText {
+            titles: [format!("Hourly conditions · {}", forecast.site.name), format!("Stündliche Bedingungen · {}", forecast.site.name), format!("Condiciones por hora · {}", forecast.site.name)],
+            summaries: [
+                format!("{count} hourly record(s) for {date}."),
+                format!("{count} Stundenwerte für {date}."),
+                format!("{count} registro(s) horarios para {date}."),
+            ],
+        },
+        None,
+        data,
+    ))
+}
+
+fn task_requirements(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let task = task_arg(args, ctx, true)?;
+    let mut rationales = default_rationales(task);
+    for (key, rationale) in &task.rationales {
+        rationales.insert(key.clone(), rationale.clone());
+    }
+    let data = json!({
+        "task": task.id.slug(), "task_name": task.name, "role": task.role,
+        "priority": task.priority, "min_consecutive_hours": task.min_consecutive_hours.unwrap_or(8),
+        "working_hours": effective_working_hours(task, ctx.eval_options),
+        "thresholds": task.thresholds, "rationales": rationales,
+    });
+    let count = rationale_count(task);
+    Ok(success(
+        "task_requirements",
+        LocalizedText {
+            titles: [format!("Requirements · {}", task.name), format!("Anforderungen · {}", task.name), format!("Requisitos · {}", task.name)],
+            summaries: [
+                format!("{count} configured hazard threshold(s)."),
+                format!("{count} konfigurierte Gefahren-Schwellenwerte."),
+                format!("{count} umbral(es) de peligro configurado(s)."),
+            ],
+        },
+        None,
+        data,
+    ))
+}
+
+fn safety_guidance(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
+    let hazard = string_arg(args, "hazard")?.ok_or("missing required argument: hazard")?;
+    let locale = string_arg(args, "locale")?
+        .map(parse_locale)
+        .transpose()?
+        .unwrap_or(ctx.locale);
+    let category = hazard_category(hazard);
+    let (rules, disclaimer) = guidance(category, locale);
+    Ok(ToolExecutionOutput {
+        tool_name: "safety_guidance".into(),
+        ok: true,
+        title_en: format!("Safety guidance · {hazard}"),
+        title_de: format!("Sicherheitshinweise · {hazard}"),
+        title_es: format!("Guía de seguridad · {hazard}"),
+        summary_en: rules.first().cloned().unwrap_or_default(),
+        summary_de: rules.first().cloned().unwrap_or_default(),
+        summary_es: rules.first().cloned().unwrap_or_default(),
+        verdict: None,
+        data: json!({"hazard":hazard, "rules":rules, "disclaimer":disclaimer, "locale":locale}),
+    })
+}
+
+fn task_arg<'data>(args: &Value, ctx: &ToolContext<'data>, required: bool) -> Result<&'data TaskSpec, String> {
+    let slug = string_arg(args, "task")?.map(str::to_owned);
+    let task_id = match slug {
+        Some(slug) => ctx.tasks.find_by_slug(&slug).ok_or_else(|| format!("unknown task: {slug}"))?,
+        None if required => return Err("missing required argument: task".into()),
+        None => ctx.tasks.find(ctx.default_task_id).ok_or_else(|| format!("unknown default task: {}", ctx.default_task_id.slug()))?,
+    };
+    Ok(task_id)
+}
+
+fn forecast_arg<'data>(ctx: &ToolContext<'data>, site_id: &str) -> Result<&'data ForecastSeries, String> {
+    ctx.forecasts
+        .get(site_id)
+        .ok_or_else(|| format!("no forecast available for site {site_id}"))
+}
+
+fn string_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim())),
+        Some(Value::String(_)) => Err(format!("{key} must not be empty")),
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+fn usize_arg(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|number| usize::try_from(number).ok())
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a non-negative integer")),
+    }
+}
+
+fn date_arg(args: &Value, key: &str, default: NaiveDate) -> Result<NaiveDate, String> {
+    let Some(value) = string_arg(args, key)? else {
+        return Ok(default);
+    };
+    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|error| format!("invalid {key} date {value:?}: {error}"))
+}
+
+fn parse_hour(value: &Value, key: &str) -> Result<u32, String> {
+    let maximum = if key == "end" { 24 } else { 23 };
+    if let Some(hour) = value.as_u64() {
+        if hour <= maximum {
+            return Ok(hour as u32);
+        }
+        return Err(format!("{key} hour must be from 0 through {maximum}"));
+    }
+    let Some(text) = value.as_str() else {
+        return Err(format!("{key} must be an integer hour or HH:MM string"));
+    };
+    if key == "end" && text == "24:00" {
+        return Ok(24);
+    }
+    let time = NaiveTime::parse_from_str(text, "%H:%M")
+        .map_err(|_| format!("invalid {key} time {text:?}; expected HH:MM"))?;
+    if time.minute() != 0 {
+        return Err(format!("{key} must be on a whole hour"));
+    }
+    Ok(time.hour())
+}
+
+fn parse_locale(text: &str) -> Result<LocaleCode, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "en" => Ok(LocaleCode::En),
+        "de" => Ok(LocaleCode::De),
+        "es" => Ok(LocaleCode::Es),
+        _ => Err(format!("unsupported locale: {text}")),
+    }
+}
+
+fn planned_day(date: NaiveDate) -> Result<PlannedPeriod, String> {
+    Ok(PlannedPeriod {
+        start: date.and_hms_opt(8, 0, 0).ok_or("date is out of range")?,
+        end: date.and_hms_opt(16, 0, 0).ok_or("date is out of range")?,
+    })
+}
+
+struct LocalizedText {
+    titles: [String; 3],
+    summaries: [String; 3],
+}
+
+fn success(
+    name: &str,
+    text: LocalizedText,
+    verdict: Option<Action>,
+    data: Value,
+) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        tool_name: name.into(),
+        ok: true,
+        title_en: text.titles[0].clone(),
+        title_de: text.titles[1].clone(),
+        title_es: text.titles[2].clone(),
+        summary_en: text.summaries[0].clone(),
+        summary_de: text.summaries[1].clone(),
+        summary_es: text.summaries[2].clone(),
+        verdict,
+        data,
+    }
+}
+
+fn failure(name: &str, error: String, locale: LocaleCode) -> ToolExecutionOutput {
+    let summary = match locale {
+        LocaleCode::En => format!("Tool error: {error}"),
+        LocaleCode::De => format!("Werkzeugfehler: {error}"),
+        LocaleCode::Es => format!("Error de herramienta: {error}"),
+    };
+    ToolExecutionOutput {
+        tool_name: name.to_owned(),
+        ok: false,
+        title_en: "Tool error".into(),
+        title_de: "Werkzeugfehler".into(),
+        title_es: "Error de herramienta".into(),
+        summary_en: format!("Tool error: {error}"),
+        summary_de: if locale == LocaleCode::De { summary.clone() } else { format!("Werkzeugfehler: {error}") },
+        summary_es: if locale == LocaleCode::Es { summary } else { format!("Error de herramienta: {error}") },
+        verdict: None,
+        data: json!({"error":error}),
+    }
+}
+
+fn window_json(window: &TimeWindow) -> Value {
+    json!({
+        "date":window.start.date(), "start":window.start, "end":window.end,
+        "hours":window.hours, "has_warn":window.has_warn, "warn_metrics":window.warn_metrics,
+    })
+}
+
+fn assessment_titles(task: &TaskSpec, date: NaiveDate, start: u32, end: u32) -> (String, String, String) {
+    let day_en = date.format("%a");
+    let day_de = match date.weekday().num_days_from_monday() {
+        0 => "Mo", 1 => "Di", 2 => "Mi", 3 => "Do", 4 => "Fr", 5 => "Sa", _ => "So",
+    };
+    let day_es = match date.weekday().num_days_from_monday() {
+        0 => "lun", 1 => "mar", 2 => "mié", 3 => "jue", 4 => "vie", 5 => "sáb", _ => "dom",
+    };
+    let (de_task, es_task) = match task.id {
+        TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
+        TaskId::CraneOperation => ("Kranbetrieb", "Operación de grúa"),
+        _ => (task.name.as_str(), task.name.as_str()),
+    };
+    (
+        format!("Checked {day_en} {start:02}–{end:02} {}", task.name),
+        format!("Geprüft {day_de} {start:02}–{end:02} {de_task}"),
+        format!("Consultado {day_es} {start:02}–{end:02} {es_task}"),
+    )
+}
+
+fn compare_rank(report: &AssessmentReport) -> (u8, u8) {
+    match report.action {
+        Action::Go => (0, match report.risk_level { RiskLevel::Low => 0, _ => 1 }),
+        Action::Delay => (1, 0),
+        Action::NoGo => (2, 0),
+    }
+}
+
+fn max_wind(report: &AssessmentReport) -> f64 {
+    report
+        .hourly
+        .iter()
+        .flat_map(|hour| hour.checks.iter())
+        .filter(|check| matches!(check.metric, MetricKind::WindSpeedMs | MetricKind::WindGustMs))
+        .map(|check| check.actual)
+        .fold(0.0_f64, f64::max)
+}
+
+fn requested_metrics(args: &Value, forecast: &ForecastSeries, task: &TaskSpec) -> Result<Vec<String>, String> {
+    if let Some(raw) = args.get("metrics") {
+        let values = raw.as_array().ok_or("metrics must be an array of metric names")?;
+        let mut names = Vec::with_capacity(values.len());
+        for value in values {
+            let name = value.as_str().ok_or("each metrics[] item must be a string")?;
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.to_owned());
+            }
+        }
+        return Ok(names);
+    }
+    let mut names: Vec<_> = STANDARD_METRICS
+        .iter()
+        .map(|metric| metric.canonical_field().to_owned())
+        .collect();
+    let extras: BTreeSet<_> = forecast
+        .hours
+        .iter()
+        .flat_map(|hour| hour.extra.keys().cloned())
+        .chain(task.thresholds.extra.keys().cloned())
+        .collect();
+    names.extend(extras);
+    Ok(names)
+}
+
+fn hour_json(hour: &HourlyWeather, task: &TaskSpec, metrics: &[String]) -> Value {
+    let mut values = serde_json::Map::new();
+    let mut statuses = serde_json::Map::new();
+    let mut exceeded = Vec::new();
+    let mut warn = Vec::new();
+    let mut missing = Vec::new();
+    for name in metrics {
+        let actual = metric_value(name, hour);
+        let is_missing = hour.missing_fields.iter().any(|field| field == "all" || field == name);
+        if is_missing || actual.is_none() {
+            values.insert(name.clone(), Value::Null);
+            statuses.insert(name.clone(), json!("missing"));
+            if is_missing || threshold_for(name, &task.thresholds).is_some() {
+                missing.push(name.clone());
+            }
+            continue;
+        }
+        let actual = actual.unwrap_or_default();
+        values.insert(name.clone(), json!(actual));
+        if let Some(bound) = threshold_for(name, &task.thresholds) {
+            let status = threshold_status(actual, bound);
+            statuses.insert(name.clone(), json!(status));
+            match status {
+                MetricStatus::Exceeded => exceeded.push(name.clone()),
+                MetricStatus::Warn => warn.push(name.clone()),
+                MetricStatus::Ok => {}
+            }
+        }
+    }
+    json!({
+        "time":hour.local_time, "suitable":evaluate_hour(hour, task).suitable,
+        "values":values, "statuses":statuses, "exceeded":exceeded, "warn":warn, "missing":missing,
+    })
+}
+
+fn metric_value(name: &str, hour: &HourlyWeather) -> Option<f64> {
+    let metric = STANDARD_METRICS
+        .iter()
+        .find(|metric| name == metric.canonical_field());
+    if let Some(metric) = metric {
+        return Some(match metric {
+            MetricKind::WindSpeedMs => hour.wind_speed_ms,
+            MetricKind::WindGustMs => hour.wind_gust_ms,
+            MetricKind::LightningProbabilityPct => hour.lightning_probability_pct,
+            MetricKind::PrecipitationMmH => hour.precipitation_mm_h,
+            MetricKind::TemperatureMinC | MetricKind::TemperatureMaxC => hour.temperature_2m_c,
+            MetricKind::RelativeHumidityPct => hour.relative_humidity_pct,
+            MetricKind::VisibilityMinM => hour.visibility_m?,
+            MetricKind::SnowfallCmH => hour.snowfall_cm_h?,
+        });
+    }
+    hour.extra.get(name).copied()
+}
+
+#[derive(Clone, Copy)]
+enum BoundRef<'a> {
+    Standard(MetricKind, ThresholdBound),
+    Extra(&'a ExtraThresholdBound),
+}
+
+fn threshold_for<'a>(name: &str, thresholds: &'a TaskThresholds) -> Option<BoundRef<'a>> {
+    STANDARD_METRICS
+        .iter()
+        .find(|metric| name == metric.canonical_field())
+        .and_then(|metric| standard_bound(*metric, thresholds).map(|bound| BoundRef::Standard(*metric, bound)))
+        .or_else(|| thresholds.extra.get(name).map(BoundRef::Extra))
+}
+
+fn standard_bound(metric: MetricKind, thresholds: &TaskThresholds) -> Option<ThresholdBound> {
+    match metric {
+        MetricKind::WindSpeedMs => thresholds.wind_speed_ms,
+        MetricKind::WindGustMs => thresholds.wind_gust_ms,
+        MetricKind::LightningProbabilityPct => thresholds.lightning_probability_pct,
+        MetricKind::PrecipitationMmH => thresholds.precipitation_mm_h,
+        MetricKind::TemperatureMinC => thresholds.temperature_min_c,
+        MetricKind::TemperatureMaxC => thresholds.temperature_max_c,
+        MetricKind::RelativeHumidityPct => thresholds.relative_humidity_pct,
+        MetricKind::VisibilityMinM => thresholds.visibility_min_m,
+        MetricKind::SnowfallCmH => thresholds.snowfall_cm_h,
+    }
+}
+
+fn threshold_status(actual: f64, bound: BoundRef<'_>) -> MetricStatus {
+    match bound {
+        BoundRef::Standard(metric, bound) => {
+            let warn = bound.effective_warn(metric);
+            let (exceeded, warning) = if metric.is_lower_bound() {
+                (actual <= bound.limit, actual <= warn)
+            } else {
+                (actual >= bound.limit, actual >= warn)
+            };
+            if exceeded { MetricStatus::Exceeded } else if warning { MetricStatus::Warn } else { MetricStatus::Ok }
+        }
+        BoundRef::Extra(bound) => {
+            let warn = bound.effective_warn();
+            let (exceeded, warning) = match bound.direction {
+                ThresholdDirection::Max => (actual >= bound.limit, actual >= warn),
+                ThresholdDirection::Min => (actual <= bound.limit, actual <= warn),
+            };
+            if exceeded { MetricStatus::Exceeded } else if warning { MetricStatus::Warn } else { MetricStatus::Ok }
+        }
+    }
+}
+
+fn threshold_json(name: &str, thresholds: &TaskThresholds) -> Value {
+    match threshold_for(name, thresholds) {
+        Some(BoundRef::Standard(metric, bound)) => json!({"limit":bound.limit, "warn":bound.effective_warn(metric), "unit":metric.unit(), "direction":if metric.is_lower_bound(){"min"}else{"max"}}),
+        Some(BoundRef::Extra(bound)) => json!({"limit":bound.limit, "warn":bound.effective_warn(), "unit":bound.unit, "direction":bound.direction}),
+        None => Value::Null,
+    }
+}
+
+fn default_rationales(task: &TaskSpec) -> BTreeMap<String, String> {
+    let mut result = BTreeMap::new();
+    for metric in STANDARD_METRICS {
+        if standard_bound(metric, &task.thresholds).is_some() {
+            result.insert(metric.canonical_field().to_owned(), rationale(metric).to_owned());
+        }
+    }
+    for (name, bound) in &task.thresholds.extra {
+        result.insert(name.clone(), format!("Keep {name} within the configured {} threshold{} to reduce task-specific exposure.", if bound.direction == ThresholdDirection::Max { "maximum" } else { "minimum" }, bound.unit.as_deref().map_or(String::new(), |unit| format!(" ({unit})"))));
+    }
+    result
+}
+
+fn rationale(metric: MetricKind) -> &'static str {
+    match metric {
+        MetricKind::WindSpeedMs => "Strong sustained wind increases fall and handling risks during elevated work.",
+        MetricKind::WindGustMs => "Gusts can destabilize suspended loads, cranes, blades, and workers at height.",
+        MetricKind::LightningProbabilityPct => "Lightning can cause fatal electrocution on exposed, conductive towers and turbine structures.",
+        MetricKind::PrecipitationMmH => "Rain wets ladders and blades, increasing slip risk and exposing electrical equipment to moisture.",
+        MetricKind::TemperatureMinC => "Cold impairs dexterity and may prevent safe handling or resin curing.",
+        MetricKind::TemperatureMaxC => "High heat increases heat-stress risk and can affect materials and curing conditions.",
+        MetricKind::RelativeHumidityPct => "High humidity can prevent composite resin from curing to its required specification.",
+        MetricKind::VisibilityMinM => "Poor visibility makes turbine access, vehicle movement, and crane signaling less reliable.",
+        MetricKind::SnowfallCmH => "Snow degrades traction on access routes and elevated work surfaces.",
+    }
+}
+
+fn rationale_count(task: &TaskSpec) -> usize {
+    default_rationales(task).len()
+}
+
+#[derive(Clone, Copy)]
+enum HazardCategory { Lightning, Wind, Precipitation, Temperature, Icing, Visibility, General }
+
+fn hazard_category(hazard: &str) -> HazardCategory {
+    let text = hazard.to_lowercase();
+    if ["lightning", "thunderstorm", "blitz", "rayos"].iter().any(|term| text.contains(term)) { HazardCategory::Lightning }
+    else if ["wind", "gust", "böen", "viento"].iter().any(|term| text.contains(term)) { HazardCategory::Wind }
+    else if ["precipitation", "rain", "humidity", "regen", "lluvia"].iter().any(|term| text.contains(term)) { HazardCategory::Precipitation }
+    else if ["temperature", "cold", "heat", "kälte", "hitze", "frío", "calor"].iter().any(|term| text.contains(term)) { HazardCategory::Temperature }
+    else if ["icing", "snow", "eis", "nieve"].iter().any(|term| text.contains(term)) { HazardCategory::Icing }
+    else if ["visibility", "fog", "sicht", "niebla"].iter().any(|term| text.contains(term)) { HazardCategory::Visibility }
+    else { HazardCategory::General }
+}
+
+fn guidance(category: HazardCategory, locale: LocaleCode) -> (Vec<String>, &'static str) {
+    let rules = match (category, locale) {
+        (HazardCategory::Lightning, LocaleCode::En) => vec!["Use the 30/30 rule: if flash-to-bang is 30 seconds or less, seek grounded shelter immediately; wait at least 30 minutes after the last thunder before resuming.".into(), "Stay off turbines, towers, and cranes; keep clear of conductive structures and grounded leads.".into()],
+        (HazardCategory::Lightning, LocaleCode::De) => vec!["30/30-Regel: Bei höchstens 30 Sekunden zwischen Blitz und Donner sofort geerdeten Schutz aufsuchen; nach dem letzten Donner mindestens 30 Minuten warten.".into(), "Turbinen, Türme und Krane verlassen; Abstand zu leitfähigen Strukturen und geerdeten Leitungen halten.".into()],
+        (HazardCategory::Lightning, LocaleCode::Es) => vec!["Regla 30/30: si transcurren 30 segundos o menos entre relámpago y trueno, busque refugio conectado a tierra; espere al menos 30 minutos tras el último trueno.".into(), "Aléjese de turbinas, torres y grúas, así como de estructuras conductoras y cables conectados a tierra.".into()],
+        (HazardCategory::Wind, LocaleCode::En) => vec!["Stop rope access and suspended lifts before wind reaches the task limit; secure tools, hatches, and tag lines.".into(), "Avoid blade-pitch maneuvers during gusty conditions.".into()],
+        (HazardCategory::Wind, LocaleCode::De) => vec!["Seilzugang und schwebende Lasten vor Erreichen des Grenzwerts stoppen; Werkzeuge, Luken und Leinen sichern.".into(), "Rotorblatt-Verstellmanöver bei böigem Wind vermeiden.".into()],
+        (HazardCategory::Wind, LocaleCode::Es) => vec!["Detenga el acceso por cuerda y las cargas suspendidas antes del límite; asegure herramientas, escotillas y cabos guía.".into(), "Evite maniobras de paso de palas con rachas fuertes.".into()],
+        (HazardCategory::Precipitation, LocaleCode::En) => vec!["Control slip and fall exposure on ladders and blades; protect electrical cabinets from moisture.".into(), "Stop composite or resin curing when humidity or surface moisture exceeds the material specification.".into()],
+        (HazardCategory::Precipitation, LocaleCode::De) => vec!["Rutsch- und Absturzgefahr auf Leitern und Rotorblättern kontrollieren; Schaltschränke vor Feuchtigkeit schützen.".into(), "Verbund- oder Harzaushärtung stoppen, wenn Luftfeuchte oder Nässe die Materialspezifikation überschreitet.".into()],
+        (HazardCategory::Precipitation, LocaleCode::Es) => vec!["Controle el riesgo de resbalones y caídas en escaleras y palas; proteja los armarios eléctricos de la humedad.".into(), "Detenga el curado de resina o compuestos si la humedad supera la especificación del material.".into()],
+        (HazardCategory::Temperature, LocaleCode::En) => vec!["In cold conditions monitor wind chill and dexterity, and respect the resin's minimum curing temperature.".into(), "In heat, provide hydration and shaded rest intervals and watch for heat-stress symptoms.".into()],
+        (HazardCategory::Temperature, LocaleCode::De) => vec!["Bei Kälte Windchill und Fingerfertigkeit beachten und die Mindesttemperatur für Harzaushärtung einhalten.".into(), "Bei Hitze Flüssigkeit, Pausen im Schatten und Anzeichen von Hitzestress überwachen.".into()],
+        (HazardCategory::Temperature, LocaleCode::Es) => vec!["Con frío, vigile la sensación térmica y la destreza; respete la temperatura mínima de curado de la resina.".into(), "Con calor, planifique hidratación y descansos a la sombra y vigile el estrés térmico.".into()],
+        (HazardCategory::Icing, LocaleCode::En) => vec!["Establish a blade ice-throw exclusion zone and stay clear upwind and downwind of rotating blades.".into(), "Inspect walkways and ladders for ice before climbing.".into()],
+        (HazardCategory::Icing, LocaleCode::De) => vec!["Sperrbereich gegen Eiswurf einrichten und sich bei drehenden Rotorblättern aus dem Lee- und Luvbereich fernhalten.".into(), "Laufwege und Leitern vor dem Aufstieg auf Eis prüfen.".into()],
+        (HazardCategory::Icing, LocaleCode::Es) => vec!["Establezca una zona de exclusión por proyección de hielo y aléjese a barlovento y sotavento de las palas giratorias.".into(), "Revise pasarelas y escaleras por hielo antes de subir.".into()],
+        (HazardCategory::Visibility, LocaleCode::En) => vec!["Halt crane lifts if the operator loses visual contact with the load or signaler.".into(), "Keep vehicle beacons on and maintain radio check-ins.".into()],
+        (HazardCategory::Visibility, LocaleCode::De) => vec!["Kranhübe stoppen, wenn die Sichtverbindung zwischen Bediener, Last oder Einweiser abbricht.".into(), "Fahrzeugwarnleuchten einschalten und Funkmeldungen einhalten.".into()],
+        (HazardCategory::Visibility, LocaleCode::Es) => vec!["Detenga las maniobras de grúa si el operador pierde el contacto visual con la carga o el señalista.".into(), "Mantenga las balizas de vehículos encendidas y las comunicaciones por radio.".into()],
+        (HazardCategory::General, LocaleCode::En) => vec!["Identify the site-specific hazard, pause exposed work when controls are uncertain, and escalate to the supervisor.".into()],
+        (HazardCategory::General, LocaleCode::De) => vec!["Gefahr vor Ort feststellen, exponierte Arbeiten bei unklaren Schutzmaßnahmen pausieren und die Standortleitung informieren.".into()],
+        (HazardCategory::General, LocaleCode::Es) => vec!["Identifique el peligro del emplazamiento, pause el trabajo expuesto si los controles no están claros e informe al responsable.".into()],
+    };
+    let disclaimer = match locale {
+        LocaleCode::En => "Always follow on-site procedures, permit-to-work rules, and supervisor instructions.",
+        LocaleCode::De => "Es gelten stets die örtlichen Arbeits- und Sicherheitsvorschriften sowie Weisungen der Standortleitung.",
+        LocaleCode::Es => "Siga siempre los procedimientos del emplazamiento, los permisos de trabajo y las instrucciones del responsable.",
+    };
+    (rules, disclaimer)
+}

@@ -1,15 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{Duration, NaiveDateTime, NaiveTime};
+use hackstem_core::agent::{
+    AgentConversation, AgentStep, CopilotMessage, CopilotReply, CopilotToolCall, CopilotTurnDriver,
+    ConversationTurn, build_copilot_system_prompt, offline_copilot_answer, record_tool_output,
+};
+use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
 use hackstem_core::{
     Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
     LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel,
     Role, ScheduledAlert, Site, SitesConfig, TaskId, TaskSpec, TasksConfig, WhatIfIntentKind,
-    WorkingHours, alerts, cache, config, evaluator, intent, offline_advisor, offline_intent, sms,
-    what_if,
+    WorkingHours, alerts, cache, config, evaluator, offline_advisor, sms, what_if,
 };
 use hackstem_providers::ai::prompt::{
-    build_assessment_explanation_prompt, build_intent_prompt, build_what_if_explanation_prompt,
+    build_assessment_explanation_prompt, build_what_if_explanation_prompt,
+};
+use hackstem_providers::ai::tools::{
+    AgentMessage as ProviderAgentMessage, AgentTurnRequest, ToolCall as ProviderToolCall,
+    ToolDefinition as ProviderToolDefinition,
 };
 use hackstem_providers::weather::fixture::FixtureProvider;
 use hackstem_providers::weather::my_weather_energy::MyWeatherEnergyProvider;
@@ -130,12 +138,22 @@ pub fn ai_protocol_display_name(kind: AiProtocolKind, locale: LocaleCode) -> &'s
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCardEntry {
+    pub id: SharedString,
+    pub title: SharedString,
+    pub summary: SharedString,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
     pub id: u64,
     pub is_user: bool,
     pub text: SharedString,
     pub source: SharedString,
     pub verdict: Option<Action>,
+    pub tool_cards: Vec<ToolCardEntry>,
+    pub fallback_notice: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +208,7 @@ pub struct AppStore {
     scheduled_ios_ids: Stored<Vec<String>>,
     running_fetch: Stored<Option<Spawned<()>>>,
     running_ai: Stored<Option<Spawned<()>>>,
+    copilot_history: Stored<AgentConversation>,
 }
 
 pub fn app_store() -> AppStore {
@@ -330,6 +349,7 @@ impl AppStore {
             scheduled_ios_ids: stored(Vec::new()),
             running_fetch: stored(None),
             running_ai: stored(None),
+            copilot_history: stored(AgentConversation::new()),
         };
         set_locale(Locale::parse(initial_locale.as_str()));
         effect(move || {
@@ -911,6 +931,27 @@ impl AppStore {
         store.execute_solved_what_if(parsed, display_question, role);
     }
 
+    pub fn ask_copilot_from_view(&self, question: String) {
+        self.active_tab.set(2);
+        self.ask_what_if_freeform(question);
+    }
+
+    fn build_forecasts_map(&self) -> BTreeMap<String, ForecastSeries> {
+        let mut map = BTreeMap::new();
+        let current_forecast = self.forecast.get_untracked();
+        let current_site_id = current_forecast.site.id.clone();
+        map.insert(current_site_id.clone(), current_forecast);
+        for site in self.sites.get_untracked() {
+            if map.contains_key(&site.id) {
+                continue;
+            }
+            let series = store::load_forecast(&site.id)
+                .unwrap_or_else(|| load_fixture_forecast(&site));
+            map.insert(site.id.clone(), series);
+        }
+        map
+    }
+
     pub fn ask_what_if_freeform(&self, question: String) {
         let trimmed = question.trim().to_owned();
         if trimmed.is_empty() {
@@ -920,10 +961,12 @@ impl AppStore {
         store.push_chat(true, trimmed.clone(), "User".into(), None);
         let cfg = store.ai_config.get_untracked();
         let role = store.role.get_untracked();
+        let locale = store.locale.get_untracked();
         let site = store.current_site_untracked();
         let known_sites = store.sites.get_untracked();
         let tasks = store.tasks_config.get_untracked();
         let forecast = store.forecast.get_untracked();
+        let forecasts_map = store.build_forecasts_map();
         let today = compute_planned_period(
             &forecast,
             store.planned_day_offset.get_untracked(),
@@ -932,76 +975,240 @@ impl AppStore {
         )
         .start
         .date();
-        let today_iso = today.to_string();
         let current_task = store.task_id.get_untracked();
+        let current_task_spec = store.task_spec(&current_task);
+        let eval_opts = EvalOptions {
+            now_epoch_ms: reference_now_ms(&forecast),
+            stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
+            post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
+            default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
+        };
+        let extra_metrics: Vec<String> = forecast
+            .hours
+            .iter()
+            .flat_map(|h| h.extra.keys().cloned())
+            .chain(
+                tasks
+                    .tasks
+                    .iter()
+                    .flat_map(|task| task.thresholds.extra.keys().cloned()),
+            )
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let history_snapshot = store.copilot_history.with(|history| history.clone());
+
+        let recorded_question = trimmed.clone();
+        let deliver_reply = move |reply: CopilotReply, is_degraded_from_cloud: bool| {
+            store.copilot_history.with(|history| {
+                history.record_turn(ConversationTurn {
+                    user_question: recorded_question.clone(),
+                    assistant_reply: reply.text.clone(),
+                    verdict: reply.verdict,
+                    tool_calls: reply.tool_calls.clone(),
+                });
+            });
+            let cards: Vec<ToolCardEntry> = reply
+                .tool_calls
+                .iter()
+                .enumerate()
+                .map(|(index, record)| ToolCardEntry {
+                    id: SharedString::from(format!(
+                        "{}-{index}",
+                        record.id.replace([':', ' ', '/'], "-")
+                    )),
+                    title: SharedString::from(record.title.clone()),
+                    summary: SharedString::from(record.summary.clone()),
+                    ok: record.ok,
+                })
+                .collect();
+            let notice = if is_degraded_from_cloud && reply.fell_back_offline {
+                let reason = reply.fallback_reason.as_deref().unwrap_or("");
+                if reason.starts_with("grounding_check_failed")
+                    || reason.starts_with("max_tool_rounds")
+                {
+                    Some(SharedString::from(t!("assistant_guardrail_fallback")))
+                } else {
+                    Some(SharedString::from(t!("assistant_offline_fallback")))
+                }
+            } else {
+                None
+            };
+            store.push_chat_with_tools(
+                false,
+                reply.text,
+                SharedString::from(reply.source_label),
+                reply.verdict,
+                cards,
+                notice,
+            );
+        };
+
+        let run_offline = || {
+            let ctx = ToolContext {
+                sites: &known_sites,
+                forecasts: &forecasts_map,
+                default_site_id: &site.id,
+                default_task_id: &current_task,
+                tasks: &tasks,
+                role,
+                locale,
+                today,
+                eval_options: eval_opts,
+            };
+            offline_copilot_answer(&trimmed, &ctx, &history_snapshot, &[], None)
+        };
 
         if store.offline_mode.get_untracked() || cfg.protocol == AiProtocolKind::Offline {
-            let fallback = offline_intent::parse_offline_intent(
-                &trimmed,
-                today,
-                role,
-                &current_task,
-                &site.id,
-                &known_sites,
-                &tasks,
-            );
-            store.execute_solved_what_if(fallback, trimmed, role);
+            let reply = run_offline();
+            deliver_reply(reply, false);
             return;
         }
         let Some(proto) = protocol_for(cfg.protocol) else {
-            let fallback = offline_intent::parse_offline_intent(
-                &trimmed,
-                today,
-                role,
-                &current_task,
-                &site.id,
-                &known_sites,
-                &tasks,
-            );
-            store.execute_solved_what_if(fallback, trimmed, role);
+            let reply = run_offline();
+            deliver_reply(reply, false);
             return;
         };
-        let prompt = build_intent_prompt(&trimmed, role, &site, &known_sites, &today_iso);
-        let req = match proto.build_request(&cfg, &prompt) {
-            Ok(r) => r,
-            Err(_) => {
-                let fallback = offline_intent::parse_offline_intent(
-                    &trimmed,
-                    today,
-                    role,
-                    &current_task,
-                    &site.id,
-                    &known_sites,
-                    &tasks,
-                );
-                store.execute_solved_what_if(fallback, trimmed, role);
-                return;
-            }
+
+        let model_label = if cfg.model.trim().is_empty() {
+            ai_protocol_display_name(cfg.protocol, locale).to_owned()
+        } else {
+            cfg.model.trim().to_owned()
         };
+        let system = build_copilot_system_prompt(
+            role,
+            locale,
+            &site,
+            &current_task_spec,
+            today,
+            &extra_metrics,
+            history_snapshot.last_context_summary().as_deref(),
+        );
+        let descriptors = tool_descriptors(&tasks, &known_sites, &extra_metrics);
+        let (mut driver, mut step) = CopilotTurnDriver::start(
+            trimmed.clone(),
+            system,
+            descriptors,
+            &history_snapshot,
+            model_label,
+            locale,
+        );
+
         store.loading_ai.set(true);
         spawn(async move {
-            let parsed = match net::execute_http(req)
-                .await
-                .and_then(|resp| proto.parse_response(&resp).map_err(|e| e.to_string()))
-                .and_then(|raw| {
-                    intent::parse_and_validate_intent_with_tasks(&raw, &known_sites, &tasks)
-                        .map_err(|e| e.to_string())
-                }) {
-                Ok(valid) => valid,
-                Err(_) => {
-                    offline_intent::parse_offline_intent(
-                        &trimmed,
-                        today,
-                        role,
-                        &current_task,
-                        &site.id,
-                        &known_sites,
-                        &tasks,
-                    )
+            let final_reply = loop {
+                match step {
+                    AgentStep::Finished(reply) => break reply,
+                    AgentStep::CallModel {
+                        system,
+                        messages,
+                        tools,
+                        ..
+                    } => {
+                        let turn_req = AgentTurnRequest {
+                            system,
+                            messages: messages.iter().map(to_provider_message).collect(),
+                            tools: tools.iter().map(ProviderToolDefinition::from).collect(),
+                            max_tokens: 480,
+                        };
+                        let http_req = match proto.build_tool_request(&cfg, &turn_req) {
+                            Ok(req) => req,
+                            Err(err) => {
+                                let ctx = ToolContext {
+                                    sites: &known_sites,
+                                    forecasts: &forecasts_map,
+                                    default_site_id: &site.id,
+                                    default_task_id: &current_task,
+                                    tasks: &tasks,
+                                    role,
+                                    locale,
+                                    today,
+                                    eval_options: eval_opts,
+                                };
+                                break driver.fail_offline(&err.to_string(), |reason, recs, q| {
+                                    offline_copilot_answer(
+                                        q,
+                                        &ctx,
+                                        &history_snapshot,
+                                        recs,
+                                        Some(reason.to_owned()),
+                                    )
+                                });
+                            }
+                        };
+                        let parsed =
+                            net::execute_http_with_timeout(http_req, cfg.timeout_secs.max(1))
+                                .await
+                                .and_then(|resp| {
+                                    proto
+                                        .parse_tool_response(&resp)
+                                        .map_err(|e| e.to_string())
+                                });
+                        match parsed {
+                            Ok(model_turn) => {
+                                let ctx = ToolContext {
+                                    sites: &known_sites,
+                                    forecasts: &forecasts_map,
+                                    default_site_id: &site.id,
+                                    default_task_id: &current_task,
+                                    tasks: &tasks,
+                                    role,
+                                    locale,
+                                    today,
+                                    eval_options: eval_opts,
+                                };
+                                let calls: Vec<CopilotToolCall> = model_turn
+                                    .tool_calls
+                                    .into_iter()
+                                    .map(|call| CopilotToolCall {
+                                        id: call.id,
+                                        name: call.name,
+                                        arguments: call.arguments,
+                                    })
+                                    .collect();
+                                step = driver.step(
+                                    model_turn.text,
+                                    calls,
+                                    |name, args| execute_tool(name, args, &ctx),
+                                    |reason, recs, q| {
+                                        offline_copilot_answer(
+                                            q,
+                                            &ctx,
+                                            &history_snapshot,
+                                            recs,
+                                            Some(reason.to_owned()),
+                                        )
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                let ctx = ToolContext {
+                                    sites: &known_sites,
+                                    forecasts: &forecasts_map,
+                                    default_site_id: &site.id,
+                                    default_task_id: &current_task,
+                                    tasks: &tasks,
+                                    role,
+                                    locale,
+                                    today,
+                                    eval_options: eval_opts,
+                                };
+                                break driver.fail_offline(&err, |reason, recs, q| {
+                                    offline_copilot_answer(
+                                        q,
+                                        &ctx,
+                                        &history_snapshot,
+                                        recs,
+                                        Some(reason.to_owned()),
+                                    )
+                                });
+                            }
+                        }
+                    }
                 }
             };
             store.loading_ai.set(false);
-            store.execute_solved_what_if(parsed, trimmed, role);
+            deliver_reply(final_reply, true);
         });
     }
 
@@ -1026,6 +1233,70 @@ impl AppStore {
             Ok(result) => {
                 let verdict = Some(result.primary_report.action);
                 let offline = offline_advisor::explain_what_if(&result, locale);
+                let known_sites = store.sites.get_untracked();
+                let forecasts_map = store.build_forecasts_map();
+                let ctx = ToolContext {
+                    sites: &known_sites,
+                    forecasts: &forecasts_map,
+                    default_site_id: &parsed.site,
+                    default_task_id: &parsed.task,
+                    tasks: &tasks,
+                    role,
+                    locale,
+                    today: planned.start.date(),
+                    eval_options: eval_opts,
+                };
+                let (tool_name, tool_args) = match parsed.intent {
+                    WhatIfIntentKind::EarliestWindow => (
+                        "find_windows",
+                        serde_json::json!({
+                            "task": parsed.task.slug(),
+                            "site": parsed.site,
+                            "from_date": planned.start.date().to_string(),
+                            "days": 7,
+                        }),
+                    ),
+                    WhatIfIntentKind::ChainTasks => {
+                        let mut slugs = vec![parsed.task.slug().to_owned()];
+                        if let Some(second) = &parsed.second_task {
+                            slugs.push(second.slug().to_owned());
+                        }
+                        (
+                            "plan_week",
+                            serde_json::json!({
+                                "tasks": slugs,
+                                "site": parsed.site,
+                                "crew_size": 1,
+                                "from_date": parsed.target_day.unwrap_or(planned.start.date()).to_string(),
+                                "days": 1,
+                            }),
+                        )
+                    }
+                    WhatIfIntentKind::Reschedule | WhatIfIntentKind::Explain => (
+                        "assess_task",
+                        serde_json::json!({
+                            "task": parsed.task.slug(),
+                            "site": parsed.site,
+                            "date": parsed.target_day.unwrap_or(planned.start.date()).to_string(),
+                            "start": 8,
+                            "end": 16,
+                        }),
+                    ),
+                };
+                let tool_output = execute_tool(tool_name, &tool_args, &ctx);
+                let tool_record = record_tool_output(
+                    format!("chip-{tool_name}-{}", store.next_id()),
+                    tool_args,
+                    tool_output,
+                    locale,
+                );
+                let chip_cards = vec![ToolCardEntry {
+                    id: SharedString::from(tool_record.id.clone()),
+                    title: SharedString::from(tool_record.title.clone()),
+                    summary: SharedString::from(tool_record.summary.clone()),
+                    ok: tool_record.ok,
+                }];
+                let chip_records = vec![tool_record];
                 let cfg = store.ai_config.get_untracked();
                 if !store.offline_mode.get_untracked()
                     && let Some(proto) = protocol_for(cfg.protocol)
@@ -1048,7 +1319,22 @@ impl AppStore {
                                     format!("{}\n{}", offline.headline, offline.why)
                                 });
                             store.loading_ai.set(false);
-                            store.push_chat(false, text, source, verdict);
+                            store.copilot_history.with(|history| {
+                                history.record_turn(ConversationTurn {
+                                    user_question: question,
+                                    assistant_reply: text.clone(),
+                                    verdict,
+                                    tool_calls: chip_records,
+                                });
+                            });
+                            store.push_chat_with_tools(
+                                false,
+                                text,
+                                source,
+                                verdict,
+                                chip_cards,
+                                None,
+                            );
                         });
                         return;
                     }
@@ -1057,11 +1343,21 @@ impl AppStore {
                     "{}\n{} {}",
                     offline.headline, offline.action_text, offline.why
                 );
-                store.push_chat(
+                store.copilot_history.with(|history| {
+                    history.record_turn(ConversationTurn {
+                        user_question: question,
+                        assistant_reply: reply.clone(),
+                        verdict,
+                        tool_calls: chip_records,
+                    });
+                });
+                store.push_chat_with_tools(
                     false,
                     reply,
                     ai_protocol_display_name(AiProtocolKind::Offline, locale).into(),
                     verdict,
+                    chip_cards,
+                    None,
                 );
             }
             Err(err) => {
@@ -1124,6 +1420,18 @@ impl AppStore {
         source: SharedString,
         verdict: Option<Action>,
     ) {
+        self.push_chat_with_tools(is_user, text, source, verdict, Vec::new(), None);
+    }
+
+    pub fn push_chat_with_tools(
+        &self,
+        is_user: bool,
+        text: String,
+        source: SharedString,
+        verdict: Option<Action>,
+        tool_cards: Vec<ToolCardEntry>,
+        fallback_notice: Option<SharedString>,
+    ) {
         let id = self.next_id();
         self.chat_messages.update(|list| {
             list.push(ChatMessage {
@@ -1132,6 +1440,8 @@ impl AppStore {
                 text: text.into(),
                 source,
                 verdict,
+                tool_cards,
+                fallback_notice,
             });
         });
     }
@@ -1194,4 +1504,32 @@ fn compute_planned_period(
     );
     let end = start + Duration::hours(i64::from(duration_hours.max(1)));
     PlannedPeriod { start, end }
+}
+
+fn to_provider_message(message: &CopilotMessage) -> ProviderAgentMessage {
+    match message {
+        CopilotMessage::User { content } => ProviderAgentMessage::User {
+            content: content.clone(),
+        },
+        CopilotMessage::Assistant { text, tool_calls } => ProviderAgentMessage::Assistant {
+            text: text.clone(),
+            tool_calls: tool_calls
+                .iter()
+                .map(|call| ProviderToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                })
+                .collect(),
+        },
+        CopilotMessage::ToolResult {
+            tool_call_id,
+            name,
+            content,
+        } => ProviderAgentMessage::ToolResult {
+            tool_call_id: tool_call_id.clone(),
+            name: name.clone(),
+            content: content.clone(),
+        },
+    }
 }

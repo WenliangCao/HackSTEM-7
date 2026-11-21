@@ -3,11 +3,13 @@ use hackstem_providers::AiProtocolKind;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::state::{ChatMessage, ai_protocol_display_name, app_store};
+use crate::state::{ChatMessage, ToolCardEntry, ai_protocol_display_name, app_store};
 use crate::ui::controls::{chip_button, empty_state, styled_input};
+use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, PRESS_SCALE, enter_fade_up};
 use crate::ui::theme::{
-    action_tone, brand_tone, primary_button_bg, primary_button_fg, text_subtle,
+    action_tone, brand_tone, caution_tone, go_tone, primary_button_bg, primary_button_fg,
+    text_subtle,
 };
 
 pub fn assistant_view() -> impl IntoElement {
@@ -204,14 +206,16 @@ fn message_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
                             .tabular_nums(),
                     )
             })
-            .otherwise(move || answer_bubble(message)),
+            .otherwise(move || assistant_answer_column(message)),
         )
 }
 
 fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
+    let message_id = message.with(|message| message.id);
     let verdict = move || message.with(|message| message.verdict);
     let tone = move || verdict().map_or_else(brand_tone, action_tone);
     view()
+        .test_id(&format!("assistant-message-bubble-{message_id}"))
         .max_w(percentage(0.94))
         .flex_row()
         .rounded(px(18.0))
@@ -251,19 +255,168 @@ fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || tone().on_surface)
                             },
-                        ))
-                        .child(
-                            text(move || message.with(|message| message.source.clone()))
-                                .text_xs()
-                                .text_color(text_subtle),
-                        ),
+                        )),
                 )
                 .child(
                     text(move || message.with(|message| message.text.clone()))
+                        .test_id(&format!("assistant-msg-text-{message_id}"))
                         .text_size(px(15.0))
                         .text_color(move || theme().foreground)
                         .tabular_nums(),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .pt_1()
+                        .child(
+                            text(move || t!("assistant_source_prefix", source = ""))
+                                .text_xs()
+                                .text_color(text_subtle),
+                        )
+                        .child(
+                            text(move || message.with(|message| message.source.clone()))
+                                .test_id(&format!("assistant-msg-source-{message_id}"))
+                                .text_xs()
+                                .text_color(text_subtle),
+                        ),
                 ),
+        )
+}
+
+fn assistant_answer_column(message: ReadSignal<ChatMessage>) -> impl IntoElement {
+    let message_id = message.with(|message| message.id);
+    view()
+        .gap_2()
+        .child(answer_bubble(message))
+        .child(when(
+            move || message.with(|message| !message.tool_cards.is_empty()),
+            move || {
+                view()
+                    .max_w(percentage(0.94))
+                    .gap_1()
+                    .child(
+                        text(move || t!("assistant_checked_tools"))
+                            .px_1()
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(each(
+                        move || message.with(|message| message.tool_cards.clone()),
+                        |card| card.id.clone(),
+                        |card, _| tool_card(card),
+                    ))
+            },
+        ))
+        .child(when(
+            move || message.with(|message| message.fallback_notice.is_some()),
+            move || fallback_notice(message, message_id),
+        ))
+}
+
+fn tool_card(card: ReadSignal<ToolCardEntry>) -> impl IntoElement {
+    let expanded = signal(false);
+    let card_id = card.with(|card| card.id.to_string());
+    let ok = move || card.with(|card| card.ok);
+    view()
+        .gap_1()
+        .child(
+            button()
+                .test_id(&format!("tool-card-{card_id}"))
+                .accessibility_label(move || Some(card.with(|card| card.title.clone())))
+                .min_h(px(44.0))
+                .px_3()
+                .py_2()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .rounded(px(12.0))
+                .bg(move || theme().muted)
+                .hover(|style| style.bg(|| theme().card))
+                .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
+                .on_press(move || expanded.update(|value| *value = !*value))
+                .child(dynamic_icon_view(
+                    move || {
+                        if ok() {
+                            Icon::CircleCheck
+                        } else {
+                            Icon::TriangleAlert
+                        }
+                    },
+                    18.0,
+                    move || {
+                        if ok() {
+                            go_tone().on_surface
+                        } else {
+                            caution_tone().on_surface
+                        }
+                    },
+                ))
+                .child(
+                    text(move || card.with(|card| card.title.clone()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().foreground)
+                        .tabular_nums(),
+                )
+                .child(dynamic_icon_view(
+                    move || {
+                        if expanded.get() {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        }
+                    },
+                    16.0,
+                    text_subtle,
+                )),
+        )
+        .child(when(
+            move || expanded.get(),
+            move || {
+                view()
+                    .test_id(&format!("tool-card-summary-{card_id}"))
+                    .when(!reduce_motion(), |content| {
+                        content.bind_motion(&enter_fade_up())
+                    })
+                    .px_3()
+                    .py_2()
+                    .rounded(px(12.0))
+                    .bg(move || theme().card)
+                    .child(
+                        text(move || card.with(|card| card.summary.clone()))
+                            .text_size(px(13.0))
+                            .text_color(move || theme().muted_foreground)
+                            .tabular_nums(),
+                    )
+            },
+        ))
+}
+
+fn fallback_notice(message: ReadSignal<ChatMessage>, message_id: u64) -> impl IntoElement {
+    view()
+        .test_id(&format!("assistant-fallback-notice-{message_id}"))
+        .max_w(percentage(0.94))
+        .min_h(px(44.0))
+        .px_3()
+        .py_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(12.0))
+        .bg(move || theme().muted)
+        .child(icon_view(Icon::WifiOff, 18.0, text_subtle))
+        .child(
+            text(move || {
+                message.with(|message| message.fallback_notice.clone().unwrap_or_default())
+            })
+            .flex_1()
+            .text_size(px(13.0))
+            .text_color(move || theme().muted_foreground)
+            .tabular_nums(),
         )
 }
 
@@ -292,8 +445,48 @@ mod tests {
 
     use super::*;
     use crate::App;
-    use crate::state::embedded_translations;
+    use crate::state::{AppStore, embedded_translations};
     use crate::ui::theme::embedded_theme_tokens;
+
+    #[component]
+    fn AssistantCardsHarness() -> impl IntoElement {
+        let store = AppStore::new();
+        provide_context(store);
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("push-assistant-card-fixture")
+                    .min_h(px(44.0))
+                    .on_press(move || {
+                        store.push_chat_with_tools(
+                            false,
+                            "The repair can proceed during the checked window.".to_owned(),
+                            "test-model".into(),
+                            Some(Action::Go),
+                            vec![
+                                ToolCardEntry {
+                                    id: "1".into(),
+                                    title: "Check Wednesday 06–20 blade repair".into(),
+                                    summary:
+                                        "Wind 6 m/s · gusts 9 m/s · suitable from 06:00 to 20:00."
+                                            .into(),
+                                    ok: true,
+                                },
+                                ToolCardEntry {
+                                    id: "2".into(),
+                                    title: "Check crew access".into(),
+                                    summary: "Access conditions are suitable.".into(),
+                                    ok: false,
+                                },
+                            ],
+                            Some(t!("assistant_offline_fallback").into()),
+                        );
+                    })
+                    .child(text("Add assistant fixture")),
+            )
+            .child(assistant_view())
+    }
 
     #[test]
     fn assistant_keeps_suggestions_by_the_composer_and_labels_verdicts() -> Result<(), String> {
@@ -342,6 +535,58 @@ mod tests {
         app.wait_for("text:ADELANTE")?;
         app.wait_for("text:Asesor sin conexión")?;
         assert_eq!(app.screen().input_text("id:assistant-input")?, Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_renders_expandable_tool_cards_source_footer_and_fallback_notice()
+    -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(402.0), px(874.0));
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-card-fixture")?;
+        app.wait_for("text:The repair can proceed during the checked window.")?;
+        app.wait_for("text:test-model")?;
+        app.wait_for("id:assistant-fallback-notice-1")?;
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            app.set_environment("appearance and text size", |environment| {
+                environment.color_scheme = scheme;
+                environment.font_scale = 1.3;
+            })?;
+            let nodes = app.screen().layout_nodes();
+            let bounds = |id: &str| {
+                nodes
+                    .iter()
+                    .find(|node| node.test_id.as_deref() == Some(id))
+                    .unwrap_or_else(|| panic!("missing layout node {id}"))
+                    .bounds
+            };
+            let bubble = bounds("assistant-message-bubble-1");
+            let answer = bounds("assistant-msg-text-1");
+            let source = bounds("assistant-msg-source-1");
+            let first_card = bounds("tool-card-1");
+            let second_card = bounds("tool-card-2");
+            let fallback = bounds("assistant-fallback-notice-1");
+            assert!(bubble.origin.y + bubble.size.height <= first_card.origin.y);
+            assert!(answer.origin.y + answer.size.height <= source.origin.y);
+            assert!(first_card.size.height >= px(44.0));
+            assert!(second_card.size.height >= px(44.0));
+            assert!(fallback.size.height >= px(44.0));
+            assert!(!app.shows("id:tool-card-summary-1"));
+
+            app.press("id:tool-card-1")?;
+            app.wait_for("id:tool-card-summary-1")?;
+            app.wait_for("text:Wind 6 m/s · gusts 9 m/s · suitable from 06:00 to 20:00.")?;
+            app.press("id:tool-card-1")?;
+            assert!(!app.shows("id:tool-card-summary-1"));
+        }
         Ok(())
     }
 }
