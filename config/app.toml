@@ -1,4 +1,4 @@
-default_weather_provider = "open_meteo"
+default_weather_provider = "my_weather_energy"
 default_site_id = "hardegsen"
 default_locale = "en"
 stale_after_hours = 6.0

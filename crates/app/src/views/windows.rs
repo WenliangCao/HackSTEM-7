@@ -1,20 +1,25 @@
 use std::cmp::Reverse;
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Weekday};
+use hackstem_core::planner::{DayPlanSummary, ScheduledTaskSlot, UnscheduledTask};
 use hackstem_core::{
-    ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind, MetricStatus, TaskId,
-    TaskSpec, TimeWindow, WorkingHours, evaluator,
+    ExtraMetricCheck, ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind,
+    MetricStatus, Priority, TaskId, TaskSpec, ThresholdDirection, TimeWindow, WorkingHours,
+    evaluator,
 };
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
-    empty_state, grouped_card, list_divider, section_title, segmented_container, segmented_option,
+    chip_button, empty_state, grouped_card, list_divider, section_title, segmented_container,
+    segmented_option, status_badge,
 };
-use crate::ui::icons::{Icon, dynamic_icon_view};
+use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
-use crate::ui::theme::{caution_tone, go_tone, metric_tone, nogo_tone, text_subtle};
+use crate::ui::theme::{
+    brand_tone, caution_tone, go_tone, metric_tone, neutral_tone, nogo_tone, text_subtle,
+};
 
 use super::decision::{localized, metric_label};
 
@@ -26,8 +31,8 @@ pub fn windows_view() -> impl IntoElement {
     let store = app_store();
     let days = computed(move || {
         let task_id = store.task_id.get();
-        let task = store.task_spec(task_id);
-        let working_hours = store.effective_working_hours(task_id);
+        let task = store.task_spec(&task_id);
+        let working_hours = store.effective_working_hours(&task_id);
         let required = task
             .min_consecutive_hours
             .unwrap_or_else(|| store.planned_duration_hours.get().max(1) as usize);
@@ -63,10 +68,15 @@ pub fn windows_view() -> impl IntoElement {
                 )
                 .child(
                     section_title(move || {
+                        let id = store.task_id.get();
                         t!(
                             "windows_best_for",
-                            task = task_short_localized(store.task_id.get(), store.locale.get())
-                                .to_uppercase()
+                            task = task_short_localized(
+                                &id,
+                                &store.task_spec(&id).name,
+                                store.locale.get()
+                            )
+                            .to_uppercase()
                         )
                     })
                     .px_1(),
@@ -180,9 +190,26 @@ struct ForecastHour {
     is_now: bool,
 }
 
+#[derive(Clone, PartialEq)]
+enum InspectorEntry {
+    Metric(MetricCheck),
+    Extra(ExtraMetricCheck),
+    Missing(String),
+}
+
+impl InspectorEntry {
+    fn key(&self) -> String {
+        match self {
+            Self::Metric(check) => format!("metric:{:?}", check.metric),
+            Self::Extra(check) => format!("extra:{}", check.id),
+            Self::Missing(field) => format!("missing:{field}"),
+        }
+    }
+}
+
 fn hourly_outlook(store: AppStore) -> impl IntoElement {
     let hours = computed(move || {
-        let task = store.task_spec(store.task_id.get());
+        let task = store.task_spec(&store.task_id.get());
         store.forecast.with(|forecast| {
             let mut upcoming = forecast
                 .hours
@@ -335,40 +362,90 @@ fn hour_details(store: AppStore, hour: ReadSignal<ForecastHour>) -> impl IntoEle
             details.bind_motion(&enter_fade_up())
         })
         .child(each(
-            move || hour.with(|hour| hour.evaluation.checks.clone()),
-            |check| check.metric,
-            move |check, _| {
+            move || hour.with(|hour| inspector_entries(&hour.evaluation)),
+            InspectorEntry::key,
+            move |entry, index| {
                 view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(status_dot(move || {
-                        check.with(|check| metric_tone(check.status).bar)
-                    }))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(1.0))
-                            .child(
-                                text(move || {
-                                    check.with(|check| metric_reading(check, store.locale.get()))
-                                })
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().foreground)
-                                .tabular_nums(),
-                            )
-                            .child(
-                                text(move || {
-                                    check.with(|check| metric_thresholds(check, store.locale.get()))
-                                })
-                                .text_size(px(12.0))
-                                .text_color(move || theme().muted_foreground)
-                                .tabular_nums(),
-                            ),
-                    )
+                    .child(when(move || index.get() > 0, list_divider))
+                    .child(inspector_entry_row(store, entry))
             },
         ))
+}
+
+fn inspector_entries(hour: &HourEvaluation) -> Vec<InspectorEntry> {
+    let mut entries = hour
+        .checks
+        .iter()
+        .cloned()
+        .map(InspectorEntry::Metric)
+        .chain(hour.extra_checks.iter().cloned().map(InspectorEntry::Extra))
+        .collect::<Vec<_>>();
+    for missing in &hour.missing_data {
+        if !hour.extra_checks.iter().any(|check| check.id == *missing) {
+            entries.push(InspectorEntry::Missing(missing.clone()));
+        }
+    }
+    entries
+}
+
+fn inspector_entry_row(store: AppStore, entry: ReadSignal<InspectorEntry>) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(status_dot(move || {
+            let status = entry.with(|entry| match entry {
+                InspectorEntry::Metric(check) => check.status,
+                InspectorEntry::Extra(check) => check.status,
+                InspectorEntry::Missing(_) => MetricStatus::Exceeded,
+            });
+            metric_tone(status).bar
+        }))
+        .child(
+            view()
+                .flex_1()
+                .gap(px(1.0))
+                .child(
+                    text(move || {
+                        entry.with(|entry| match entry {
+                            InspectorEntry::Metric(check) => {
+                                metric_reading(check, store.locale.get())
+                            }
+                            InspectorEntry::Extra(check) => {
+                                extra_metric_reading(check, store.locale.get())
+                            }
+                            InspectorEntry::Missing(field) => format!(
+                                "{} · {}",
+                                t!("windows_data_missing"),
+                                missing_field_label(field, store.locale.get())
+                            ),
+                        })
+                    })
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground)
+                    .tabular_nums(),
+                )
+                .child(when(
+                    move || entry.with(|entry| !matches!(entry, InspectorEntry::Missing(_))),
+                    move || {
+                        text(move || {
+                            entry.with(|entry| match entry {
+                                InspectorEntry::Metric(check) => {
+                                    metric_thresholds(check, store.locale.get())
+                                }
+                                InspectorEntry::Extra(check) => {
+                                    extra_metric_thresholds(check, store.locale.get())
+                                }
+                                InspectorEntry::Missing(_) => String::new(),
+                            })
+                        })
+                        .text_size(px(12.0))
+                        .text_color(move || theme().muted_foreground)
+                        .tabular_nums()
+                    },
+                )),
+        )
 }
 
 fn outlook_button() -> ButtonElement {
@@ -400,6 +477,37 @@ fn status_label(status: MetricStatus) -> String {
 
 fn hour_summary(hour: &ForecastHour, locale: LocaleCode) -> String {
     let status = hour_status(&hour.evaluation);
+    if !hour.evaluation.missing_data.is_empty() {
+        let fields = hour
+            .evaluation
+            .missing_data
+            .iter()
+            .map(|field| {
+                hour.evaluation
+                    .extra_checks
+                    .iter()
+                    .find(|check| check.id == *field)
+                    .map_or_else(
+                        || missing_field_label(field, locale),
+                        |check| check.label.clone(),
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "{} · {fields}",
+            localized(locale, "Data missing", "Daten fehlen", "Faltan datos")
+        );
+    }
+    if status != MetricStatus::Ok
+        && let Some(check) = hour
+            .evaluation
+            .extra_checks
+            .iter()
+            .find(|check| check.status == status)
+    {
+        return extra_metric_reading(check, locale);
+    }
     if status != MetricStatus::Ok
         && let Some(check) = hour
             .evaluation
@@ -422,6 +530,53 @@ fn hour_summary(hour: &ForecastHour, locale: LocaleCode) -> String {
     let wind = metric_label(MetricKind::WindSpeedMs, locale);
     let actual = localize_decimal(format!("{:.1}", hour.wind_speed_ms), locale);
     format!("{wind} {actual} m/s")
+}
+
+fn extra_metric_reading(check: &ExtraMetricCheck, locale: LocaleCode) -> String {
+    let label = if check.label.trim().is_empty() {
+        &check.id
+    } else {
+        &check.label
+    };
+    let Some(actual) = check.actual else {
+        return format!(
+            "{} · {label}",
+            localized(locale, "Data missing", "Daten fehlen", "Faltan datos")
+        );
+    };
+    let reading = localize_decimal(format!("{actual:.1}"), locale);
+    format!("{label} {reading} {}", check.unit)
+}
+
+fn extra_metric_thresholds(check: &ExtraMetricCheck, locale: LocaleCode) -> String {
+    let (warn_operator, limit_operator) = match check.direction {
+        ThresholdDirection::Max => ("≥", "<"),
+        ThresholdDirection::Min => ("≤", ">"),
+    };
+    let warn_label = localized(locale, "warn", "Warnung", "aviso");
+    let limit_label = localized(locale, "limit", "Grenze", "límite");
+    format!(
+        "{warn_label} {warn_operator} {} {} · {limit_label} {limit_operator} {} {}",
+        localize_decimal(format!("{:.1}", check.warn), locale),
+        check.unit,
+        localize_decimal(format!("{:.1}", check.limit), locale),
+        check.unit,
+    )
+}
+
+fn missing_field_label(field: &str, locale: LocaleCode) -> String {
+    let label = match field {
+        "wind_speed_ms" => localized(locale, "Wind", "Wind", "Viento"),
+        "wind_gust_ms" => localized(locale, "Gusts", "Böen", "Ráfagas"),
+        "lightning_probability_pct" => localized(locale, "Lightning", "Blitzgefahr", "Rayos"),
+        "precipitation_mm_h" => localized(locale, "Rain", "Regen", "Lluvia"),
+        "temperature_2m_c" => localized(locale, "Temperature", "Temperatur", "Temperatura"),
+        "relative_humidity_pct" => localized(locale, "Humidity", "Luftfeuchte", "Humedad"),
+        "visibility_m" => localized(locale, "Visibility", "Sichtweite", "Visibilidad"),
+        "snowfall_cm_h" => localized(locale, "Snowfall", "Schneefall", "Nevada"),
+        other => other,
+    };
+    label.to_owned()
 }
 
 fn metric_reading(check: &MetricCheck, locale: LocaleCode) -> String {
@@ -541,6 +696,16 @@ fn block_status(hours: &[HourEvaluation], block: u32) -> Option<MetricStatus> {
 }
 
 fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl IntoElement {
+    let plan = computed(move || store.compute_weekly_plan());
+    let planned_days = computed(move || {
+        plan.with(|plan| {
+            plan.by_day
+                .iter()
+                .filter(|day| !day.slots.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
     let mut header = view().flex_1().flex_row().gap(px(BLOCK_GAP));
     for label in BLOCK_LABELS {
         header = header.child(
@@ -556,6 +721,7 @@ fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl Into
     view()
         .test_id("windows-7d")
         .gap_2()
+        .child(weekly_plan_card(store, plan, planned_days))
         .child(section_title(move || t!("windows_7d_grid_title")).px_1())
         .child(
             grouped_card(20.0)
@@ -588,6 +754,295 @@ fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl Into
                         .child(legend_item(store, None)),
                 ),
         )
+}
+
+fn weekly_plan_card(
+    store: AppStore,
+    plan: Memo<hackstem_core::planner::WeeklyPlan>,
+    planned_days: Memo<Vec<DayPlanSummary>>,
+) -> impl IntoElement {
+    view()
+        .gap_2()
+        .child(section_title(move || t!("weekly_plan_section")).px_1())
+        .child(
+            grouped_card(20.0)
+                .test_id("weekly-plan-card")
+                .p(px(14.0))
+                .gap_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    text(move || t!("weekly_plan_title"))
+                                        .text_size(px(16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(move || {
+                                        plan.with(|plan| {
+                                            t!(
+                                                "weekly_plan_summary",
+                                                scheduled = plan.scheduled.len(),
+                                                crews = plan.crew_size
+                                            )
+                                        })
+                                    })
+                                    .text_size(px(12.0))
+                                    .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(weekly_plan_why_button(store, plan)),
+                )
+                .child(weekly_plan_crew_selector(store))
+                .child(when(
+                    move || plan.with(|plan| plan.scheduled.is_empty()),
+                    move || {
+                        text(move || t!("weekly_plan_none_scheduled"))
+                            .test_id("weekly-plan-none-scheduled")
+                            .text_size(px(13.0))
+                            .text_color(move || theme().muted_foreground)
+                    },
+                ))
+                .child(each(
+                    move || planned_days.get(),
+                    |day| day.date,
+                    move |day, _| weekly_plan_day(store, day),
+                ))
+                .child(when(
+                    move || plan.with(|plan| !plan.unscheduled.is_empty()),
+                    move || weekly_plan_unscheduled(store, plan),
+                )),
+        )
+}
+
+fn weekly_plan_why_button(
+    store: AppStore,
+    plan: Memo<hackstem_core::planner::WeeklyPlan>,
+) -> ButtonElement {
+    button()
+        .test_id("weekly-plan-why-btn")
+        .min_h(px(44.0))
+        .px_3()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().secondary)
+        .transition_colors()
+        .duration(FAST_MS)
+        .hover(|style| style.opacity(0.92))
+        .when(!reduce_motion(), |el| el.active(|style| style.opacity(0.8)))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
+        .on_press(move || {
+            let site = store.current_site().name;
+            let (crews, locale) = plan.with(|plan| (plan.crew_size, store.locale.get()));
+            let template = localized(
+                locale,
+                "Explain this week's plan for {site} with {crews} crew(s).",
+                "Erkläre den Wochenplan für {site} mit {crews} Team(s).",
+                "Explica el plan semanal para {site} con {crews} equipo(s).",
+            );
+            let question = template
+                .replace("{site}", &site)
+                .replace("{crews}", &crews.to_string());
+            store.ask_copilot_from_view(question);
+        })
+        .child(icon_view(Icon::Sparkles, 14.0, move || theme().primary))
+        .child(
+            text(move || t!("weekly_plan_why"))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+}
+
+fn weekly_plan_crew_selector(store: AppStore) -> impl IntoElement {
+    view()
+        .test_id("weekly-plan-crew-selector")
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            text(move || t!("weekly_plan_crews"))
+                .flex_1()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(weekly_plan_crew_button(store, 1, "weekly-plan-crew-1"))
+        .child(weekly_plan_crew_button(store, 2, "weekly-plan-crew-2"))
+        .child(weekly_plan_crew_button(store, 3, "weekly-plan-crew-3"))
+}
+
+fn weekly_plan_crew_button(
+    store: AppStore,
+    crew_count: usize,
+    test_id: &'static str,
+) -> ButtonElement {
+    let selected = move || store.weekly_plan_crew_size.get() == crew_count;
+    chip_button(crew_count.to_string(), selected, move || {
+        store.set_weekly_plan_crew_size(crew_count);
+    })
+    .test_id(test_id)
+    .selected(selected)
+    .min_w(px(36.0))
+    .px_2()
+}
+
+fn weekly_plan_day(store: AppStore, day: ReadSignal<DayPlanSummary>) -> impl IntoElement {
+    let date = day.with_untracked(|day| day.date);
+    view()
+        .test_id(&format!("weekly-plan-day-{date}"))
+        .gap_1()
+        .child(
+            text(move || day_label(date, store.locale.get()))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+        .child(each(
+            move || day.with(|day| day.slots.clone()),
+            |slot| slot.task_id.slug().to_owned(),
+            move |slot, _| weekly_plan_slot(store, slot),
+        ))
+}
+
+fn weekly_plan_slot(store: AppStore, slot: ReadSignal<ScheduledTaskSlot>) -> impl IntoElement {
+    let task_id = slot.with_untracked(|slot| slot.task_id.clone());
+    let task_slug = task_id.slug().to_owned();
+    let fallback_name = slot.with_untracked(|slot| slot.task_name.clone());
+    let priority = slot.with_untracked(|slot| slot.priority);
+    view()
+        .test_id(&format!("weekly-plan-slot-{task_slug}"))
+        .p(px(8.0))
+        .gap_2()
+        .rounded(px(12.0))
+        .bg(move || theme().background)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    text(move || {
+                        task_short_localized(&task_id, &fallback_name, store.locale.get())
+                    })
+                    .flex_1()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+                )
+                .child(status_badge(
+                    move || priority_label(priority),
+                    move || priority_tone(priority),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    text(move || slot.with(|slot| window_range(&slot.window, false)))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().foreground)
+                        .tabular_nums(),
+                )
+                .child(when(
+                    move || slot.with(|slot| slot.has_warn),
+                    move || {
+                        view()
+                            .test_id(&format!("weekly-plan-caution-{task_slug}"))
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(icon_view(Icon::TriangleAlert, 13.0, move || {
+                                caution_tone().on_surface
+                            }))
+                            .child(
+                                text(move || t!("windows_with_caution"))
+                                    .text_size(px(11.0))
+                                    .text_color(move || caution_tone().on_surface),
+                            )
+                    },
+                ))
+                .child(status_badge(
+                    move || {
+                        t!(
+                            "weekly_plan_crew_badge",
+                            n = slot.with(|slot| slot.crew_index)
+                        )
+                    },
+                    brand_tone,
+                )),
+        )
+}
+
+fn weekly_plan_unscheduled(
+    store: AppStore,
+    plan: Memo<hackstem_core::planner::WeeklyPlan>,
+) -> impl IntoElement {
+    view()
+        .test_id("weekly-plan-unscheduled")
+        .gap_2()
+        .child(
+            text(move || t!("weekly_plan_unscheduled"))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+        .child(each(
+            move || plan.with(|plan| plan.unscheduled.clone()),
+            |task| task.task_id.slug().to_owned(),
+            move |task, _| unscheduled_task_row(store, task),
+        ))
+}
+
+fn unscheduled_task_row(store: AppStore, task: ReadSignal<UnscheduledTask>) -> impl IntoElement {
+    let task_id = task.with_untracked(|task| task.task_id.clone());
+    let task_slug = task_id.slug().to_owned();
+    let fallback_name = task.with_untracked(|task| task.task_name.clone());
+    view()
+        .test_id(&format!("weekly-plan-unscheduled-{task_slug}"))
+        .gap_1()
+        .child(
+            text(move || task_short_localized(&task_id, &fallback_name, store.locale.get()))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground),
+        )
+        .child(
+            text(move || task.with(|task| task.reason.clone()))
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+fn priority_label(priority: Priority) -> String {
+    match priority {
+        Priority::Critical => t!("weekly_plan_priority_critical"),
+        Priority::High => t!("weekly_plan_priority_high"),
+        Priority::Medium => t!("weekly_plan_priority_medium"),
+    }
+}
+
+fn priority_tone(priority: Priority) -> crate::ui::theme::SemanticTone {
+    match priority {
+        Priority::Critical => nogo_tone(),
+        Priority::High => caution_tone(),
+        Priority::Medium => neutral_tone(),
+    }
 }
 
 fn day_row(store: AppStore, day: ReadSignal<DaySchedule>) -> impl IntoElement {
@@ -727,7 +1182,7 @@ fn window_range(window: &TimeWindow, short: bool) -> String {
     format!("{}–{end}", window.start.format(pattern))
 }
 
-fn task_short_localized(task: TaskId, locale: LocaleCode) -> &'static str {
+fn task_short_localized(task: &TaskId, fallback_name: &str, locale: LocaleCode) -> String {
     let (de, es) = match task {
         TaskId::SiteAccess => ("Standortzugang", "Acceso al sitio"),
         TaskId::MajorCorrectiveMaintenance => ("Große Instandsetzung", "Mantenimiento mayor"),
@@ -735,8 +1190,13 @@ fn task_short_localized(task: TaskId, locale: LocaleCode) -> &'static str {
         TaskId::BladeReplacement => ("Rotorblattaustausch", "Sustitución de pala"),
         TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
         TaskId::TowerNacelleInspection => ("Turminspektion", "Inspección de torre"),
+        TaskId::Custom(_) => return fallback_name.to_owned(),
     };
-    localized(locale, task.short_label(), de, es)
+    match locale {
+        LocaleCode::En => task.short_label().to_owned(),
+        LocaleCode::De => de.to_owned(),
+        LocaleCode::Es => es.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -749,6 +1209,7 @@ mod tests {
 
     fn start_windows(locale: &str, mut entries: Vec<(String, String)>) -> Result<Headless, String> {
         entries.push(("hackstem.language_pref.v1".into(), locale.into()));
+        entries.push(("hackstem.weather_provider.v1".into(), "fixture".into()));
         let mut app = Headless::start(EngineConfig {
             storage: Some(MemoryStorage::new(entries)),
             environment: Environment {
@@ -814,9 +1275,10 @@ mod tests {
         assert!(app.screen().matches(
             "label:Thu 03 · 08–14 · 00–06 No data · 06–12 Caution · 12–18 No-go · 18–24 Caution"
         )?);
-        assert!(app.screen().matches(
-            "label:Fri 04 · 06–20 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 Go"
-        )?);
+        assert!(
+            app.screen()
+                .matches("label:Fri 04 · 06–20 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 Go")?
+        );
         assert!(
             app.screen()
                 .matches("id:day-2026-12-09 >> text:No window")?

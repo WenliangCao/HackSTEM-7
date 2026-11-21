@@ -1,4 +1,4 @@
-use hackstem_core::{LocaleCode, Role};
+use hackstem_core::{LocaleCode, Role, config};
 use hackstem_providers::{AiConfig, AiProtocolKind};
 use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
 use nsh_core::{LayoutAnimation, prelude::*};
@@ -540,6 +540,143 @@ fn weather_options(store: AppStore) -> impl IntoElement {
                     WeatherProviderKind::MyWeatherEnergy,
                 )),
         )
+        .child(when(
+            move || store.weather_provider.get() == WeatherProviderKind::MyWeatherEnergy,
+            move || mwe_configuration(store),
+        ))
+        .child(when(
+            move || store.config_import_status.with(|status| !status.is_empty()),
+            move || {
+                text(store.config_import_status)
+                    .test_id("config-import-status")
+                    .px_1()
+                    .pt_2()
+                    .text_sm()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
+}
+
+fn mwe_configuration(store: AppStore) -> impl IntoElement {
+    let config = store.mwe_config.get_untracked();
+    let endpoint = signal(config.endpoint);
+    let auth_value = signal(config.auth_value);
+    let mappings = signal(config.variables.format_mapping_lines());
+    let tasks_toml = store
+        .tasks_config
+        .with_untracked(|tasks| toml::to_string_pretty(tasks).unwrap_or_default());
+    let thresholds = signal(tasks_toml);
+    let mwe_status = signal(String::new());
+    let tasks_status = signal(String::new());
+
+    view()
+        .pt_3()
+        .gap_3()
+        .child(section_title(move || t!("settings_mwe_config")))
+        .child(field_with_value(
+            "settings_mwe_endpoint",
+            "mwe-endpoint-input",
+            endpoint,
+            false,
+        ))
+        .child(field_with_value(
+            "settings_mwe_auth",
+            "mwe-auth-input",
+            auth_value,
+            true,
+        ))
+        .child(multiline_field(
+            "settings_mwe_variables",
+            "mwe-variables-input",
+            mappings,
+            120.0,
+        ))
+        .child(
+            app_button(
+                move || t!("settings_save_apply"),
+                ButtonVariant::Primary,
+                move || {
+                    let mut next = store.mwe_config.get_untracked();
+                    next.endpoint = endpoint.get_untracked().trim().to_owned();
+                    next.auth_value = auth_value.get_untracked();
+                    let parsed = config::MyWeatherEnergyVariables::parse_mapping_lines(
+                        &mappings.get_untracked(),
+                    );
+                    match parsed {
+                        Ok(variables) if !next.endpoint.is_empty() => {
+                            next.variables = variables;
+                            store.update_mwe_config(next);
+                            mwe_status.set(t!("settings_saved").to_string());
+                        }
+                        Ok(_) => mwe_status.set(t!("settings_mwe_endpoint_required").to_string()),
+                        Err(error) => mwe_status.set(error.to_string()),
+                    }
+                },
+            )
+            .test_id("mwe-save-btn"),
+        )
+        .child(
+            text(move || mwe_status.get())
+                .test_id("mwe-save-status")
+                .text_sm()
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(section_title(move || t!("settings_thresholds_config")))
+        .child(multiline_field(
+            "settings_thresholds_toml",
+            "thresholds-toml-input",
+            thresholds,
+            180.0,
+        ))
+        .child(
+            app_button(
+                move || t!("settings_apply_thresholds"),
+                ButtonVariant::Secondary,
+                move || match config::parse_tasks_config(&thresholds.get_untracked()) {
+                    Ok(next) => {
+                        store.update_tasks_config(next);
+                        tasks_status.set(t!("settings_saved").to_string());
+                    }
+                    Err(error) => tasks_status.set(error.to_string()),
+                },
+            )
+            .test_id("thresholds-save-btn"),
+        )
+        .child(
+            text(move || tasks_status.get())
+                .test_id("thresholds-save-status")
+                .text_sm()
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+fn field_with_value(
+    key: &'static str,
+    id: &'static str,
+    value: Signal<String>,
+    masked: bool,
+) -> impl IntoElement {
+    view().gap_1().child(section_title(move || t!(key))).child(
+        styled_input(move || t!(key), value)
+            .test_id(id)
+            .label(move || t!(key))
+            .masked(masked),
+    )
+}
+
+fn multiline_field(
+    key: &'static str,
+    id: &'static str,
+    value: Signal<String>,
+    height: f32,
+) -> impl IntoElement {
+    view().gap_1().child(section_title(move || t!(key))).child(
+        styled_input(move || t!(key), value)
+            .test_id(id)
+            .label(move || t!(key))
+            .multiline(true)
+            .min_h(px(height)),
+    )
 }
 
 fn weather_display_name(kind: WeatherProviderKind) -> &'static str {

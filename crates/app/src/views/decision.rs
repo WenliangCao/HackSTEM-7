@@ -1,8 +1,8 @@
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use hackstem_core::model::FactorReading;
 use hackstem_core::{
-    Action, AssessmentReport, LocaleCode, MetricKind, MetricStatus, PlannedPeriod,
-    RiskLevel, TaskId, TimeWindow, evaluator,
+    Action, AssessmentReport, LocaleCode, MetricKind, MetricStatus, PlannedPeriod, RiskLevel,
+    TaskId, TimeWindow, evaluator,
 };
 use hackstem_providers::AiProtocolKind;
 use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
@@ -22,26 +22,23 @@ const TIMELINE_HOURS: std::ops::Range<u32> = 6..22;
 pub fn decision_view() -> impl IntoElement {
     let store = app_store();
     let factors = computed(move || store.report.with(evaluator::window_factor_readings));
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .child(
-            scroll()
-                .test_id("decision-scroll")
-                .flex_1()
-                .refreshing(store.loading_forecast)
-                .on_refresh(move || store.refresh_forecast())
-                .child(
-                    view()
-                        .p_4()
-                        .gap_4()
-                        .child(task_context_row(store))
-                        .child(decision_hero(store, factors))
-                        .child(today_timeline(store))
-                        .child(factors_section(store, factors))
-                        .child(guidance_card(store)),
-                ),
-        )
+    view().flex_1().min_h(px(0.0)).child(
+        scroll()
+            .test_id("decision-scroll")
+            .flex_1()
+            .refreshing(store.loading_forecast)
+            .on_refresh(move || store.refresh_forecast())
+            .child(
+                view()
+                    .p_4()
+                    .gap_4()
+                    .child(task_context_row(store))
+                    .child(decision_hero(store, factors))
+                    .child(today_timeline(store))
+                    .child(factors_section(store, factors))
+                    .child(guidance_card(store)),
+            ),
+    )
 }
 
 fn row_button() -> ButtonElement {
@@ -77,10 +74,13 @@ fn task_context_row(store: AppStore) -> impl IntoElement {
                 .flex_1()
                 .gap(px(2.0))
                 .child(
-                    text(move || task_label(store.task_id.get(), store.locale.get()))
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().foreground),
+                    text(move || {
+                        let id = store.task_id.get();
+                        task_label(&id, &store.task_spec(&id).name, store.locale.get())
+                    })
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
                 )
                 .child(
                     text(move || {
@@ -371,12 +371,12 @@ fn decision_reason(
                     LocaleCode::En => {
                         format!("Start at {start}, after the risk from {metric} clears.")
                     }
-                    LocaleCode::De => format!(
-                        "Ab {start} starten. Die Gefahr durch {metric} ist dann vorüber."
-                    ),
-                    LocaleCode::Es => format!(
-                        "Empieza a las {start}, cuando pase el riesgo por {metric}."
-                    ),
+                    LocaleCode::De => {
+                        format!("Ab {start} starten. Die Gefahr durch {metric} ist dann vorüber.")
+                    }
+                    LocaleCode::Es => {
+                        format!("Empieza a las {start}, cuando pase el riesgo por {metric}.")
+                    }
                 }
             } else {
                 match locale {
@@ -470,7 +470,7 @@ fn today_timeline(store: AppStore) -> impl IntoElement {
                 .gap(px(2.0))
                 .children(TIMELINE_HOURS.map(|hour| {
                     let status = computed(move || {
-                        let task = store.task_spec(store.task_id.get());
+                        let task = store.task_spec(&store.task_id.get());
                         let (start, existing) = store.report.with(|report| {
                             let start = timeline_hour(report.planned, hour);
                             let existing = report
@@ -769,6 +769,50 @@ fn factors_section(store: AppStore, factors: Memo<Vec<FactorReading>>) -> impl I
                     },
                 )),
         )
+        .child(when(
+            move || store.report.with(|report| report.has_data_gaps),
+            move || {
+                text(move || t!("windows_missing_hours"))
+                    .test_id("decision-data-gaps")
+                    .px_1()
+                    .text_sm()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
+        .child(when(
+            move || store.report.with(|report| !report.extra_hazards.is_empty()),
+            move || {
+                view()
+                    .test_id("decision-extra-hazards")
+                    .gap_1()
+                    .child(
+                        text(move || t!("decision_extra_hazards"))
+                            .px_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(each(
+                        move || store.report.with(|report| report.extra_hazards.clone()),
+                        |hazard| hazard.clone(),
+                        move |hazard, _| {
+                            text(move || {
+                                let id = hazard.get();
+                                store
+                                    .task_spec(&store.task_id.get())
+                                    .thresholds
+                                    .extra
+                                    .get(&id)
+                                    .and_then(|bound| bound.label.clone())
+                                    .unwrap_or(id)
+                            })
+                            .px_1()
+                            .text_sm()
+                            .text_color(|| theme().foreground)
+                        },
+                    ))
+            },
+        ))
 }
 
 fn factor_row(factor: ReadSignal<FactorReading>, store: AppStore) -> impl IntoElement {
@@ -1051,18 +1095,21 @@ pub fn task_picker_sheet() -> impl IntoElement {
                     .child(section_title(move || t!("task_section_header")).px_1())
                     .child(grouped_card(16.0).child(each(move || {
                     let role = store.role.get();
-                    role.default_tasks().iter().copied()
-                        .chain(TaskId::ALL.into_iter().filter(|task| task.primary_role() != role))
-                        .collect::<Vec<_>>()
-                }, |task| *task, move |task, index| {
+                    store.all_tasks_ordered(role).into_iter().map(|task| task.id).collect::<Vec<_>>()
+                }, |task| task.clone(), move |task, index| {
                     let task = task.get_untracked();
-                    let minimum_hours = store.task_spec(task).min_consecutive_hours;
-                    let selected = move || store.task_id.get() == task;
+                    let spec = store.task_spec(&task);
+                    let minimum_hours = spec.min_consecutive_hours;
+                    let task_name = spec.name.clone();
+                    let task_for_sel = task.clone();
+                    let selected = move || store.task_id.get() == task_for_sel;
+                    let task_for_press = task.clone();
+                    let task_for_label = task.clone();
                     view().child(when(move || index.get() > 0, list_divider))
-                        .child(picker_row(selected, move || store.select_task(task))
+                        .child(picker_row(selected.clone(), move || store.select_task(task_for_press.clone()))
                             .test_id(&format!("task-{}", task.slug()))
                             .child(view().flex_1().gap(px(2.0))
-                                .child(text(move || task_label(task, store.locale.get()))
+                                .child(text(move || task_label(&task_for_label, &task_name, store.locale.get()))
                                     .text_size(px(15.0)).text_color(|| theme().foreground))
                                 .child(text(move || minimum_hours.map_or_else(|| {
                                     localized(store.locale.get(), "Full planned period", "Gesamter geplanter Zeitraum", "Todo el periodo previsto").into()
@@ -1110,9 +1157,7 @@ fn planned_period_choices(store: AppStore) -> impl IntoElement {
     ];
     view()
         .gap_2()
-        .child(
-            section_title(move || t!("planned_period").to_uppercase()).px_1(),
-        )
+        .child(section_title(move || t!("planned_period").to_uppercase()).px_1())
         .child(
             grouped_card(16.0).children(choices.into_iter().enumerate().map(
                 |(index, (id, day, start, duration, labels))| {
@@ -1204,44 +1249,51 @@ pub(super) fn metric_label(metric: MetricKind, locale: LocaleCode) -> &'static s
     }
 }
 
-pub(super) fn task_label(task: TaskId, locale: LocaleCode) -> &'static str {
+pub(super) fn task_label(task: &TaskId, fallback_name: &str, locale: LocaleCode) -> String {
     match task {
         TaskId::SiteAccess => localized(
             locale,
             "Site access",
             "Standortzugang",
             "Acceso al emplazamiento",
-        ),
+        )
+        .to_owned(),
         TaskId::MajorCorrectiveMaintenance => localized(
             locale,
             "Major maintenance",
             "Große Instandsetzung",
             "Mantenimiento mayor",
-        ),
+        )
+        .to_owned(),
         TaskId::CraneOperation => localized(
             locale,
             "Crane operation",
             "Kranbetrieb",
             "Operación de grúa",
-        ),
+        )
+        .to_owned(),
         TaskId::BladeReplacement => localized(
             locale,
             "Blade replacement",
             "Rotorblattaustausch",
             "Sustitución de pala",
-        ),
+        )
+        .to_owned(),
         TaskId::BladeDelaminationRepair => localized(
             locale,
             "Blade delamination repair",
             "Rotorblattreparatur",
             "Reparación de delaminación de pala",
-        ),
+        )
+        .to_owned(),
         TaskId::TowerNacelleInspection => localized(
             locale,
             "Tower and nacelle inspection",
             "Turm- und Gondelinspektion",
             "Inspección de torre y góndola",
-        ),
+        )
+        .to_owned(),
+        TaskId::Custom(_) => fallback_name.to_owned(),
     }
 }
 

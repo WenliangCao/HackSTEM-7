@@ -124,6 +124,8 @@ fn report(role: Role) -> AssessmentReport {
         cache_age_hours: 7.25,
         is_stale: true,
         uses_estimated_lightning: true,
+        extra_hazards: Vec::new(),
+        has_data_gaps: false,
     }
 }
 
@@ -168,10 +170,10 @@ fn what_if_result(role: Role, feasible: bool) -> WhatIfResult {
             } else {
                 WhatIfIntentKind::Reschedule
             },
-            task: primary_report.task,
+            task: primary_report.task.clone(),
             site: "hardegsen".to_owned(),
             target_day: Some(datetime("2026-12-03T00:00:00").date()),
-            second_task: secondary_report.as_ref().map(|report| report.task),
+            second_task: secondary_report.as_ref().map(|report| report.task.clone()),
         },
         feasible,
         primary_report,

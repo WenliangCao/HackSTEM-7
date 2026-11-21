@@ -112,25 +112,17 @@ pub fn grouped_card(radius: f32) -> View {
 }
 
 pub fn list_divider() -> View {
-    view()
-        .w_full()
-        .h(px(1.0))
-        .bg(move || theme().border)
+    view().w_full().h(px(1.0)).bg(move || theme().border)
 }
 
 pub fn sheet_grabber() -> View {
-    view()
-        .w_full()
-        .items_center()
-        .pt_2()
-        .pb_1()
-        .child(
-            view()
-                .w(px(36.0))
-                .h(px(5.0))
-                .rounded_full()
-                .bg(grabber_color),
-        )
+    view().w_full().items_center().pt_2().pb_1().child(
+        view()
+            .w(px(36.0))
+            .h(px(5.0))
+            .rounded_full()
+            .bg(grabber_color),
+    )
 }
 
 pub fn segmented_option(
@@ -207,10 +199,7 @@ pub fn section_title(label: impl IntoReactive<SharedString>) -> Text {
         .text_color(move || theme().muted_foreground)
 }
 
-pub fn styled_input(
-    placeholder: impl IntoReactive<String>,
-    value: Signal<String>,
-) -> Input {
+pub fn styled_input(placeholder: impl IntoReactive<String>, value: Signal<String>) -> Input {
     input()
         .value(move || value.get())
         .on_change(move |next: &str| value.set(next.to_owned()))
@@ -275,11 +264,7 @@ pub fn alert_banner(
                 .font_weight(FontWeight::BOLD)
                 .text_color(move || tone().on_surface),
         )
-        .child(
-            text(body)
-                .text_xs()
-                .text_color(move || tone().on_surface),
-        )
+        .child(text(body).text_xs().text_color(move || tone().on_surface))
 }
 
 pub fn empty_state(message: impl IntoReactive<SharedString>) -> View {

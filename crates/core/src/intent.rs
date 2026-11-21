@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::config::TasksConfig;
 use crate::model::{ParsedIntent, Site, TaskId, WhatIfIntentKind};
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -18,6 +19,24 @@ pub enum IntentError {
 pub fn parse_and_validate_intent(
     raw_json: &str,
     known_sites: &[Site],
+) -> Result<ParsedIntent, IntentError> {
+    parse_and_validate_intent_inner(raw_json, known_sites, None)
+}
+
+/// Parse and strictly validate an LLM JSON intent payload against known sites and
+/// the runtime `TasksConfig` (allowing hackathon-day custom task IDs).
+pub fn parse_and_validate_intent_with_tasks(
+    raw_json: &str,
+    known_sites: &[Site],
+    known_tasks: &TasksConfig,
+) -> Result<ParsedIntent, IntentError> {
+    parse_and_validate_intent_inner(raw_json, known_sites, Some(known_tasks))
+}
+
+fn parse_and_validate_intent_inner(
+    raw_json: &str,
+    known_sites: &[Site],
+    known_tasks: Option<&TasksConfig>,
 ) -> Result<ParsedIntent, IntentError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -41,6 +60,24 @@ pub fn parse_and_validate_intent(
         .unwrap_or(trimmed);
     let dto: IntentDto =
         serde_json::from_str(json).map_err(|error| IntentError::InvalidJson(error.to_string()))?;
+    let task_allowed = |task: &TaskId| match known_tasks {
+        Some(cfg) => cfg.find(task).is_some(),
+        None => !task.is_custom(),
+    };
+    if !task_allowed(&dto.task) {
+        return Err(IntentError::InvalidJson(format!(
+            "unknown task id: {}",
+            dto.task.slug()
+        )));
+    }
+    if let Some(second) = &dto.second_task
+        && !task_allowed(second)
+    {
+        return Err(IntentError::InvalidJson(format!(
+            "unknown second_task id: {}",
+            second.slug()
+        )));
+    }
     let target_day = dto
         .target_day
         .map(|value| {

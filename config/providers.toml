@@ -33,20 +33,21 @@ lpi_j_kg = 50.0
 probability_pct = 95.0
 
 [my_weather_energy]
-endpoint = ""
+endpoint = "http://127.0.0.1:8787/forecast"
 auth_header = "Authorization"
 auth_value = ""
 time_unit = "epoch_ms"
+timestamp_field = "timestamp"
 
 [my_weather_energy.variables]
-wind_speed_ms = ""
-wind_gust_ms = ""
-lightning_probability_pct = ""
-precipitation_mm_h = ""
-temperature_2m_c = ""
-relative_humidity_pct = ""
-visibility_m = ""
-snowfall_cm_h = ""
+wind_speed_ms = "ws100"
+wind_gust_ms = "gust"
+lightning_probability_pct = "lpi"
+precipitation_mm_h = "precip"
+temperature_2m_c = "t2m"
+relative_humidity_pct = "rh2m"
+visibility_m = "vis"
+snowfall_cm_h = "snow"
 
 [my_weather_energy.units]
 wind = "m/s"

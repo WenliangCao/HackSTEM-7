@@ -70,6 +70,29 @@ pub fn explain_assessment(report: &AssessmentReport, locale: LocaleCode) -> Advi
             hazard_names(&report.primary_hazards, locale)
         ));
     }
+    if !report.extra_hazards.is_empty() {
+        reasons.push(format!(
+            "{}: {}.",
+            text(
+                locale,
+                "Additional site hazards",
+                "Weitere Standortgefahren",
+                "Peligros adicionales del emplazamiento"
+            ),
+            report.extra_hazards.join(", ")
+        ));
+    }
+    if report.has_data_gaps {
+        reasons.push(
+            text(
+                locale,
+                "Data missing in one or more forecast hours; affected hours are marked unsafe.",
+                "Daten fehlen in einer oder mehreren Prognosestunden; betroffene Stunden gelten als unsicher.",
+                "Faltan datos en una o más horas del pronóstico; las horas afectadas se marcan como no seguras.",
+            )
+            .into(),
+        );
+    }
     for reason in &report.caution_reasons {
         match reason {
             CautionReason::DelayedOrSubWindow => reasons.push(text(locale,
@@ -178,7 +201,7 @@ pub fn explain_assessment(report: &AssessmentReport, locale: LocaleCode) -> Advi
         headline: headline.into(),
         what: format!(
             "{} — {}: {status}.",
-            task_label(report.task, locale),
+            task_label(&report.task, locale),
             report.site.name
         ),
         why: reasons.join(" "),
@@ -279,7 +302,7 @@ pub fn explain_what_if(result: &WhatIfResult, locale: LocaleCode) -> AdvisorOutp
             if let Some(secondary) = &result.secondary_report {
                 output.why.push_str(&format!(
                     " {}: {}",
-                    task_label(secondary.task, locale),
+                    task_label(&secondary.task, locale),
                     explain_assessment(secondary, locale).why
                 ));
             }
@@ -293,18 +316,19 @@ pub fn explain_what_if(result: &WhatIfResult, locale: LocaleCode) -> AdvisorOutp
                 .into();
                 output.what = format!(
                     "{}: {} {}: {}",
-                    task_label(result.intent.task, locale),
+                    task_label(&result.intent.task, locale),
                     window_text(first, locale),
                     result
                         .intent
                         .second_task
+                        .as_ref()
                         .map(|task| task_label(task, locale))
-                        .unwrap_or(text(
+                        .unwrap_or_else(|| text(
                             locale,
                             "Second task",
                             "Zweite Aufgabe",
                             "Segunda tarea"
-                        )),
+                        ).to_owned()),
                     window_text(second, locale)
                 );
                 output.action_text = text(locale,
@@ -377,44 +401,51 @@ fn window_text(window: &TimeWindow, locale: LocaleCode) -> String {
     )
 }
 
-fn task_label(task: TaskId, locale: LocaleCode) -> &'static str {
+fn task_label(task: &TaskId, locale: LocaleCode) -> String {
     match task {
         TaskId::SiteAccess => text(
             locale,
             "Site access",
             "Standortzugang",
             "Acceso al emplazamiento",
-        ),
+        )
+        .to_owned(),
         TaskId::MajorCorrectiveMaintenance => text(
             locale,
             "Major maintenance",
             "Große Instandsetzung",
             "Mantenimiento correctivo mayor",
-        ),
+        )
+        .to_owned(),
         TaskId::CraneOperation => text(
             locale,
             "Crane operation",
             "Kranbetrieb",
             "Operación de grúa",
-        ),
+        )
+        .to_owned(),
         TaskId::BladeReplacement => text(
             locale,
             "Blade replacement",
             "Rotorblattaustausch",
             "Sustitución de pala",
-        ),
+        )
+        .to_owned(),
         TaskId::BladeDelaminationRepair => text(
             locale,
             "Blade repair",
             "Rotorblattreparatur",
             "Reparación de pala",
-        ),
+        )
+        .to_owned(),
         TaskId::TowerNacelleInspection => text(
             locale,
             "Tower inspection",
             "Turminspektion",
             "Inspección de torre",
-        ),
+        )
+        .to_owned(),
+        TaskId::Custom(slug) => slug.replace('_', " "),
     }
 }
 

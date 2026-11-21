@@ -3,6 +3,7 @@ use std::time::Duration;
 use hackstem_app::state::embedded_translations;
 use hackstem_app::ui::theme::embedded_theme_tokens;
 use hackstem_core::TaskId;
+use hackstem_core::{ExtraThresholdBound, ThresholdDirection};
 use hackstem_providers::{WeatherFetchSpec, WeatherProvider, weather::fixture::FixtureProvider};
 use nsh_core::{
     ViewKind,
@@ -37,6 +38,149 @@ fn start() -> Result<Headless, String> {
         },
         Vec::new(),
     )
+}
+
+fn start_windows(locale: &str, mut entries: Vec<(String, String)>) -> Result<Headless, String> {
+    entries.push(("hackstem.language_pref.v1".into(), locale.into()));
+    let mut app = start_with(
+        Environment {
+            os: Os::MacOs,
+            ..Environment::default()
+        },
+        entries,
+    )?;
+    app.press("id:nav-tab-windows")?;
+    app.wait_for("id:windows-24h")?;
+    Ok(app)
+}
+
+fn manager_forecast(windy: bool) -> Result<String, String> {
+    let site = hackstem_core::config::load_embedded_sites_config()
+        .map_err(|error| error.to_string())?
+        .find("hardegsen")
+        .cloned()
+        .ok_or("Hardegsen site missing")?;
+    let mut forecast = FixtureProvider
+        .parse_responses(
+            &WeatherFetchSpec {
+                site,
+                from_epoch_ms: 0,
+                to_epoch_ms: 0,
+                forecast_days: 7,
+            },
+            &[],
+            0,
+        )
+        .map_err(|error| error.to_string())?;
+    for hour in &mut forecast.hours {
+        hour.wind_speed_ms = if windy { 30.0 } else { 1.0 };
+        hour.wind_gust_ms = if windy { 35.0 } else { 1.0 };
+        hour.lightning_probability_pct = 0.0;
+        hour.precipitation_mm_h = 0.0;
+        hour.temperature_2m_c = 20.0;
+        hour.relative_humidity_pct = 50.0;
+        hour.visibility_m = Some(20_000.0);
+        hour.snowfall_cm_h = Some(0.0);
+    }
+    serde_json::to_string(&forecast).map_err(|error| error.to_string())
+}
+
+#[test]
+fn extra_variables_and_missing_forecast_data_render_in_all_languages() -> Result<(), String> {
+    let mut forecast = FixtureProvider
+        .parse_responses(
+            &WeatherFetchSpec {
+                site: hackstem_core::config::load_embedded_sites_config()
+                    .map_err(|error| error.to_string())?
+                    .find("hardegsen")
+                    .cloned()
+                    .ok_or("Hardegsen site missing")?,
+                from_epoch_ms: 0,
+                to_epoch_ms: 0,
+                forecast_days: 2,
+            },
+            &[],
+            0,
+        )
+        .map_err(|error| error.to_string())?;
+    for hour in &mut forecast.hours {
+        hour.extra.insert("ice_thickness".into(), 2.0);
+        hour.missing_fields.push("wind_gust_ms".into());
+    }
+    let mut tasks =
+        hackstem_core::config::load_embedded_tasks_config().map_err(|error| error.to_string())?;
+    let task = tasks
+        .tasks
+        .iter_mut()
+        .find(|task| task.id == TaskId::BladeDelaminationRepair)
+        .ok_or("repair task missing")?;
+    task.thresholds.extra.insert(
+        "ice_thickness".into(),
+        ExtraThresholdBound {
+            limit: 1.0,
+            warn: Some(0.5),
+            direction: ThresholdDirection::Max,
+            unit: Some("mm".into()),
+            label: Some("Ice layer".into()),
+        },
+    );
+    let forecast_json = serde_json::to_string(&forecast).map_err(|error| error.to_string())?;
+    let tasks_json = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
+
+    for (locale, missing, gaps_note, extra_reading, extra_thresholds) in [
+        (
+            "en",
+            "Data missing · Gusts",
+            "Data missing in some forecast hours",
+            "Ice layer 2.0 mm",
+            "warn ≥ 0.5 mm · limit < 1.0 mm",
+        ),
+        (
+            "de",
+            "Daten fehlen · Böen",
+            "Daten fehlen in einigen Prognosestunden",
+            "Ice layer 2,0 mm",
+            "Warnung ≥ 0,5 mm · Grenze < 1,0 mm",
+        ),
+        (
+            "es",
+            "Faltan datos · Ráfagas",
+            "Faltan datos en algunas horas del pronóstico",
+            "Ice layer 2,0 mm",
+            "aviso ≥ 0,5 mm · límite < 1,0 mm",
+        ),
+    ] {
+        let entries = vec![
+            (
+                "hackstem.forecast.v1.hardegsen".into(),
+                forecast_json.clone(),
+            ),
+            ("hackstem.tasks_config.v1".into(), tasks_json.clone()),
+        ];
+        let mut app = start_windows(locale, entries)?;
+        app.press("id:nav-tab-decision")?;
+        assert!(app.shows(gaps_note));
+        assert!(app.shows("Ice layer"));
+        app.press("id:nav-tab-windows")?;
+        app.press("id:hour-08")?;
+        assert!(
+            app.screen()
+                .matches(&format!("id:hour-08 >> text:{missing}"))?
+        );
+        assert!(
+            app.shows(extra_reading),
+            "missing {extra_reading}: {:?}",
+            app.screen().texts()
+        );
+        assert!(app.screen().matches(&format!(
+            "id:hour-hazard-inspector >> text:{extra_thresholds}"
+        ))?);
+        assert!(
+            app.screen()
+                .matches(&format!("id:hour-hazard-inspector >> text:{missing}"))?
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -133,7 +277,10 @@ fn task_factors_reflect_recommended_window_without_contradicting_go() -> Result<
     let mut app = start()?;
     assert!(app.shows("GO"));
     assert!(app.shows("08:00 – 14:00"));
-    assert_eq!(app.screen().count("id:task-risk-factors >> text:Unsafe")?, 0);
+    assert_eq!(
+        app.screen().count("id:task-risk-factors >> text:Unsafe")?,
+        0
+    );
     assert_eq!(
         app.screen()
             .count("id:task-risk-factors >> text:/Above limit/")?,
@@ -235,6 +382,118 @@ fn windows_segmented_control_switches_between_24h_list_and_7d_grid() -> Result<(
     app.press("id:windows-seg-24h")?;
     app.wait_for("HOUR BY HOUR")?;
     assert!(!app.screen().matches("id:daily-schedule-matrix")?);
+    Ok(())
+}
+
+#[test]
+fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes()
+-> Result<(), String> {
+    let forecast = manager_forecast(false)?;
+    let mut app = start_windows(
+        "en",
+        vec![("hackstem.forecast.v1.hardegsen".into(), forecast)],
+    )?;
+    app.press("id:windows-seg-7d")?;
+    app.wait_for("id:weekly-plan-card")?;
+    app.wait_for("id:weekly-plan-slot-site_access")?;
+    app.wait_for("id:weekly-plan-slot-major_corrective_maintenance")?;
+    app.wait_for("id:weekly-plan-slot-crane_operation")?;
+
+    assert!(app.screen().matches("id:daily-schedule-matrix")?);
+    for task in [
+        "site_access",
+        "major_corrective_maintenance",
+        "crane_operation",
+    ] {
+        let selector = format!("id:weekly-plan-slot-{task}");
+        assert!(app.screen().matches(&selector)?);
+        assert!(app.screen().matches(&format!(
+            r"{selector} >> text:/[0-9]{{2}}:[0-9]{{2}}–[0-9]{{2}}:[0-9]{{2}}/"
+        ))?);
+        assert!(
+            app.screen()
+                .matches(&format!("{selector} >> text:Crew 1"))?
+        );
+    }
+    assert!(
+        app.screen()
+            .matches("id:weekly-plan-slot-site_access >> text:Critical")?
+    );
+    assert!(
+        app.screen()
+            .matches("id:weekly-plan-slot-major_corrective_maintenance >> text:High")?
+    );
+    assert!(
+        app.screen()
+            .matches("id:weekly-plan-slot-crane_operation >> text:Medium")?
+    );
+    assert!(app.screen().layout_nodes().iter().any(|node| {
+        node.test_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("weekly-plan-day-"))
+    }));
+    assert!(
+        app.screen()
+            .matches("id:weekly-plan-day-2026-12-03 >> text:Thu 03")?
+    );
+
+    let nodes = app.screen().layout_nodes();
+    let slot_top = |task: &str| {
+        nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(task))
+            .map(|node| node.bounds.origin.y.0)
+            .ok_or_else(|| format!("Missing rendered row {task}"))
+    };
+    let critical_top = slot_top("weekly-plan-slot-site_access")?;
+    let high_top = slot_top("weekly-plan-slot-major_corrective_maintenance")?;
+    let medium_top = slot_top("weekly-plan-slot-crane_operation")?;
+    assert!(critical_top <= high_top && high_top <= medium_top);
+
+    app.press("id:weekly-plan-crew-2")?;
+    assert!(app.screen().selected("id:weekly-plan-crew-2")?);
+    app.wait_for("id:weekly-plan-slot-major_corrective_maintenance >> text:Crew 2")?;
+    assert!(app.shows("3 scheduled · 2 crew(s)"));
+    Ok(())
+}
+
+#[test]
+fn weekly_plan_why_opens_a_grounded_copilot_plan_week_card() -> Result<(), String> {
+    let forecast = manager_forecast(false)?;
+    let mut app = start_windows(
+        "en",
+        vec![("hackstem.forecast.v1.hardegsen".into(), forecast)],
+    )?;
+    app.press("id:windows-seg-7d")?;
+    app.wait_for("id:weekly-plan-why-btn")?;
+    app.press("id:weekly-plan-why-btn")?;
+    app.wait_for("id:assistant-conversation")?;
+    app.wait_for("id:tool-card-offline_plan_week_1-0")?;
+    assert!(app.shows("Weekly crew plan"));
+    assert!(app.shows("Scheduled 3 task(s); 0 unscheduled."));
+    Ok(())
+}
+
+#[test]
+fn weekly_plan_shows_weather_blocking_reasons_for_unscheduled_tasks() -> Result<(), String> {
+    let forecast = manager_forecast(true)?;
+    let mut app = start_windows(
+        "en",
+        vec![("hackstem.forecast.v1.hardegsen".into(), forecast)],
+    )?;
+    app.press("id:windows-seg-7d")?;
+    app.wait_for("id:weekly-plan-unscheduled")?;
+    assert!(
+        app.screen()
+            .matches("id:weekly-plan-unscheduled-site_access")?
+    );
+    assert!(app.screen().matches(
+        "id:weekly-plan-unscheduled-site_access >> text:/No qualifying weather window/"
+    )?);
+    assert!(
+        app.screen()
+            .matches("id:weekly-plan-unscheduled-site_access >> text:/WindSpeedMs/")?
+    );
     Ok(())
 }
 

@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 const OFFLINE_KEY: &str = "hackstem.offline_mode.v1";
 const AI_KEY: &str = "hackstem.ai_config.v1";
 const PROVIDER_KEY: &str = "hackstem.weather_provider.v1";
+const MWE_CONFIG_KEY: &str = "hackstem.mwe_config.v1";
 const AI_URL: &str = "https://cloud.example.invalid/v1";
 const CLOUD_EXPLANATION: &str = "The deterministic core found the earliest suitable window. Recheck conditions before starting.";
 
@@ -162,23 +163,37 @@ fn cloud_network() -> Arc<StubNetwork> {
             let system = body["messages"][0]["content"]
                 .as_str()
                 .expect("system prompt");
-            let content = if system.starts_with("Extract the user's") {
-                json!({
-                    "intent": "earliest_window",
-                    "task": "blade_delamination_repair",
-                    "site": "hardegsen",
-                    "target_day": null,
-                    "second_task": null
-                })
-                .to_string()
-            } else if system == "Respond with OK only." {
-                "OK".to_owned()
-            } else {
-                CLOUD_EXPLANATION.to_owned()
-            };
-            reply.send(response(
-                json!({"choices": [{"message": {"content": content}}]}),
-            ));
+            if system == "Respond with OK only." {
+                reply.send(response(
+                    json!({"choices": [{"message": {"content": "OK"}}]}),
+                ));
+                return;
+            }
+            let has_tool_result = body["messages"]
+                .as_array()
+                .is_some_and(|msgs| msgs.iter().any(|m| m["role"] == "tool"));
+            if body.get("tools").is_some() && !has_tool_result {
+                reply.send(response(json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "find_windows",
+                                    "arguments": "{\"task\":\"blade_delamination_repair\",\"site\":\"hardegsen\",\"from_date\":\"2026-12-03\",\"days\":2}"
+                                }
+                            }]
+                        }
+                    }]
+                })));
+                return;
+            }
+            reply.send(response(json!({
+                "choices": [{"message": {"content": CLOUD_EXPLANATION}}]
+            })));
         })),
     )]))
 }
@@ -202,6 +217,28 @@ fn weather_network() -> Arc<StubNetwork> {
             reply.send(response(
                 json!({"utc_offset_seconds": 3600, "hourly": hourly}),
             ));
+        })),
+    )]))
+}
+
+fn mwe_network() -> Arc<StubNetwork> {
+    Arc::new(StubNetwork::new([(
+        "POST http://127.0.0.1:8787/forecast".to_owned(),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let body = request_json(&request.body);
+            let mut row = serde_json::Map::new();
+            row.insert("timestamp".into(), body["from"].clone());
+            for variable in body["variables"].as_array().expect("requested variables") {
+                let id = variable.as_str().expect("variable ID");
+                let value = match id {
+                    "t2m" => 12.0,
+                    "rh2m" => 70.0,
+                    "vis" => 10_000.0,
+                    _ => 1.0,
+                };
+                row.insert(id.to_owned(), json!(value));
+            }
+            reply.send(response(json!({"data": [row]})));
         })),
     )]))
 }
@@ -271,21 +308,75 @@ fn assistant_cloud_freeform_parses_intent_then_explains_core_facts() -> Result<(
     app.wait_for(CLOUD_EXPLANATION)?;
     app.wait_for("text:test-model")?;
     assert!(!app.shows("OpenAiChat"));
+    app.wait_for("id:tool-card-call_1-0")?;
+    app.press("id:tool-card-call_1-0")?;
+    app.wait_for("id:tool-card-summary-call_1-0")?;
     let requests = network.requests();
     assert_eq!(requests.len(), 2);
-    let intent = request_json(&requests[0].body);
-    assert_eq!(intent["response_format"]["type"], "json_object");
-    let explanation = request_json(&requests[1].body);
-    let facts: Value = serde_json::from_str(
-        explanation["messages"][1]["content"]
-            .as_str()
-            .expect("facts prompt"),
-    )
-    .expect("facts JSON");
-    assert_eq!(facts["primary_report"]["site"]["id"], "hardegsen");
-    assert_eq!(facts["primary_report"]["task"], "blade_delamination_repair");
-    assert!(facts["primary_report"]["recommended_window"].is_object());
+    let first = request_json(&requests[0].body);
+    assert_eq!(first["tools"].as_array().expect("tools").len(), 7);
+    let second = request_json(&requests[1].body);
+    let tool_msg = second["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("tool result message");
+    let facts: Value =
+        serde_json::from_str(tool_msg["content"].as_str().expect("tool JSON")).expect("JSON");
+    assert_eq!(facts["site"], "hardegsen");
+    assert_eq!(facts["task"], "blade_delamination_repair");
+    assert!(facts["earliest_window"].is_object());
     assert!(!app.screen().matches("id:assistant-loading")?);
+    Ok(())
+}
+
+#[test]
+fn assistant_rejects_hallucinated_numbers_and_falls_back_to_deterministic_offline()
+-> Result<(), String> {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {AI_URL}/chat/completions"),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let body = request_json(&request.body);
+            let has_tool_result = body["messages"]
+                .as_array()
+                .is_some_and(|msgs| msgs.iter().any(|m| m["role"] == "tool"));
+            if !has_tool_result {
+                reply.send(response(json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": "call_guard",
+                                "type": "function",
+                                "function": {
+                                    "name": "assess_task",
+                                    "arguments": "{\"task\":\"blade_delamination_repair\",\"site\":\"hardegsen\",\"date\":\"2026-12-03\"}"
+                                }
+                            }]
+                        }
+                    }]
+                })));
+            } else {
+                reply.send(response(json!({
+                    "choices": [{
+                        "message": {
+                            "content": "Safe all day until 19:45 with invented gusts of 4.2 m/s."
+                        }
+                    }]
+                })));
+            }
+        })),
+    )]));
+    let mut app = start::<App>(cloud_storage(), network)?;
+    app.press("id:nav-tab-assistant")?;
+    app.type_text("id:assistant-input", "Can we repair blades today?")?;
+    app.submit("id:assistant-input")?;
+    app.wait_for("text:Offline advisor")?;
+    assert!(!app.shows("19:45"));
+    assert!(!app.shows("4.2 m/s"));
+    app.wait_for("id:tool-card-call_guard-0")?;
     Ok(())
 }
 
@@ -324,18 +415,37 @@ fn assistant_shows_loading_and_blocks_duplicate_submissions_during_both_cloud_st
     assert!(!app.screen().enabled("id:chip-two-tasks")?);
     app.submit("id:assistant-input")?;
     assert_eq!(network.requests().len(), 1);
-    let intent = json!({"intent": "earliest_window", "task": "blade_delamination_repair", "site": "hardegsen", "target_day": null, "second_task": null});
     pending
         .lock()
         .expect("pending replies")
         .pop()
-        .expect("intent reply")
+        .expect("tool call reply")
         .send(response(
-            json!({"choices": [{"message": {"content": intent.to_string()}}]}),
+            json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_lock",
+                            "type": "function",
+                            "function": {
+                                "name": "find_windows",
+                                "arguments": "{\"task\":\"blade_delamination_repair\",\"site\":\"hardegsen\",\"from_date\":\"2026-12-03\",\"days\":2}"
+                            }
+                        }]
+                    }
+                }]
+            }),
         ));
-    app.wait_until("explanation request", Duration::from_secs(2), |_| {
-        network.requests().len() == 2
-    })?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while network.requests().len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "explanation request never happened in 2000 ms"
+        );
+        app.next_change(Duration::from_millis(20))?;
+    }
     app.wait_for("id:assistant-loading")?;
     assert!(!app.screen().enabled("id:assistant-send-btn")?);
     pending
@@ -349,6 +459,106 @@ fn assistant_shows_loading_and_blocks_duplicate_submissions_during_both_cloud_st
     app.wait_for(CLOUD_EXPLANATION)?;
     assert!(!app.screen().matches("id:assistant-loading")?);
     assert!(app.screen().enabled("id:chip-earliest")?);
+    Ok(())
+}
+
+#[test]
+fn assistant_timeout_falls_back_to_offline_advisor_with_notice() -> Result<(), String> {
+    let held: Arc<Mutex<Vec<StubReply>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = held.clone();
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {AI_URL}/chat/completions"),
+        StubRoute::Handler(Arc::new(move |_, reply| {
+            sink.lock().expect("held replies").push(reply);
+        })),
+    )]));
+    let mut fast_timeout_cfg = ai_config();
+    fast_timeout_cfg.timeout_secs = 1;
+    let storage = MemoryStorage::new([
+        (OFFLINE_KEY.to_owned(), "0".to_owned()),
+        (
+            AI_KEY.to_owned(),
+            serde_json::to_string(&fast_timeout_cfg).expect("AI config JSON"),
+        ),
+    ]);
+    let mut app = start::<App>(storage, network)?;
+    app.press("id:nav-tab-assistant")?;
+    app.type_text("id:assistant-input", "Earliest safe window please")?;
+    app.submit("id:assistant-input")?;
+    app.wait_for_within("text:Offline advisor", Duration::from_secs(4))?;
+    assert!(!app.screen().matches("id:assistant-loading")?);
+    assert!(app.shows("Connection unavailable — answered with offline safety checks."));
+    Ok(())
+}
+
+#[test]
+fn assistant_multi_turn_follow_up_preserves_task_and_site_context() -> Result<(), String> {
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {AI_URL}/chat/completions"),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let body = request_json(&request.body);
+            let msgs = body["messages"].as_array().expect("messages");
+            let last_user_idx = msgs
+                .iter()
+                .rposition(|m| m["role"] == "user")
+                .unwrap_or(0);
+            let has_tool = msgs[last_user_idx..].iter().any(|m| m["role"] == "tool");
+            let user_text = msgs
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "user")
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or_default();
+            if !has_tool {
+                let target_date = if user_text.contains("Thursday") {
+                    "2026-12-03"
+                } else {
+                    "2026-12-04"
+                };
+                reply.send(response(json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": format!("call_{target_date}"),
+                                "type": "function",
+                                "function": {
+                                    "name": "assess_task",
+                                    "arguments": json!({
+                                        "task": "blade_delamination_repair",
+                                        "site": "hardegsen",
+                                        "date": target_date
+                                    }).to_string()
+                                }
+                            }]
+                        }
+                    }]
+                })));
+            } else {
+                reply.send(response(json!({
+                    "choices": [{"message": {"content": CLOUD_EXPLANATION}}]
+                })));
+            }
+        })),
+    )]));
+    let mut app = start::<App>(cloud_storage(), network.clone())?;
+    app.press("id:nav-tab-assistant")?;
+    app.type_text("id:assistant-input", "Can we repair blades tomorrow?")?;
+    app.submit("id:assistant-input")?;
+    app.wait_for("id:tool-card-call_2026-12-04-0")?;
+    app.type_text("id:assistant-input", "What about Thursday?")?;
+    app.submit("id:assistant-input")?;
+    app.wait_for("id:tool-card-call_2026-12-03-0")?;
+    let requests = network.requests();
+    assert_eq!(requests.len(), 4);
+    let followup_req = request_json(&requests[2].body);
+    let messages = followup_req["messages"].as_array().expect("messages");
+    assert!(
+        messages.iter().any(|m| m["role"] == "user"
+            && m["content"].as_str().is_some_and(|c| c.contains("repair blades tomorrow"))),
+        "follow-up request should include prior conversation history"
+    );
     Ok(())
 }
 
@@ -480,6 +690,70 @@ fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result
     app.press("id:provider-mwe")?;
     assert_eq!(storage.entries()[PROVIDER_KEY], "my_weather_energy");
     assert!(app.screen().selected("id:provider-mwe")?);
+    Ok(())
+}
+
+#[test]
+fn settings_save_and_persist_runtime_mwe_configuration_then_fetch() -> Result<(), String> {
+    let storage = storage(false);
+    let network = mwe_network();
+    let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
+    open_settings(&mut app)?;
+    app.press("id:settings-weather-source-btn")?;
+    assert!(app.screen().selected("id:provider-mwe")?);
+    replace(
+        &mut app,
+        "id:mwe-endpoint-input",
+        "http://127.0.0.1:8787/forecast",
+    )?;
+    replace(&mut app, "id:mwe-auth-input", "Bearer local-test")?;
+    replace(
+        &mut app,
+        "id:mwe-variables-input",
+        "wind_speed_ms = wind-new\nwind_gust_ms = gust\nlightning_probability_pct = lpi\nprecipitation_mm_h = precip\ntemperature_2m_c = t2m\nrelative_humidity_pct = rh2m\nvisibility_m = vis\nsnowfall_cm_h = snow",
+    )?;
+    app.press("id:mwe-save-btn")?;
+    app.wait_until("MWE request finishes", Duration::from_secs(3), |_| {
+        storage
+            .entries()
+            .contains_key("hackstem.forecast.v1.hardegsen")
+    })?;
+    let saved: Value =
+        serde_json::from_str(&storage.entries()[MWE_CONFIG_KEY]).expect("saved MWE config");
+    assert_eq!(saved["endpoint"], "http://127.0.0.1:8787/forecast");
+    assert_eq!(saved["auth_value"], "Bearer local-test");
+    assert_eq!(saved["variables"]["wind_speed_ms"], "wind-new");
+    let requests = network.requests();
+    let request = requests.first().expect("MWE request");
+    assert!(request.url.ends_with("/forecast"));
+    assert!(
+        request
+            .headers
+            .iter()
+            .any(|(name, value)| name == "Authorization" && value == "Bearer local-test")
+    );
+    let body = request_json(&request.body);
+    assert!(
+        body["variables"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("wind-new"))
+    );
+    drop(app);
+    let mut restored = start::<SettingsHarness>(storage, no_network())?;
+    open_settings(&mut restored)?;
+    restored.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        restored.screen().input_text("id:mwe-endpoint-input")?,
+        Some("http://127.0.0.1:8787/forecast")
+    );
+    assert!(
+        restored
+            .screen()
+            .input_text("id:mwe-variables-input")?
+            .unwrap_or_default()
+            .contains("wind_speed_ms = wind-new")
+    );
     Ok(())
 }
 

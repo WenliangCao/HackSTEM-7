@@ -350,12 +350,9 @@ fn coordinate_field(
     id: &'static str,
     value: Signal<String>,
 ) -> impl IntoElement {
-    view()
-        .gap_1()
-        .child(section_title(move || t!(key)))
-        .child(
-            styled_input(move || t!(key), value)
-                .test_id(id)
-                .label(move || t!(key)),
-        )
+    view().gap_1().child(section_title(move || t!(key))).child(
+        styled_input(move || t!(key), value)
+            .test_id(id)
+            .label(move || t!(key)),
+    )
 }

@@ -4,9 +4,9 @@ use chrono::{Duration, NaiveDateTime};
 
 use crate::cache::compute_cache_status;
 use crate::model::{
-    Action, AssessmentReport, CautionReason, EvalOptions, FactorReading, ForecastSeries,
-    HourEvaluation, HourlyWeather, MetricCheck, MetricKind, MetricStatus, PlannedPeriod, RiskLevel,
-    Role, TaskSpec, TimeWindow, WorkingHours,
+    Action, AssessmentReport, CautionReason, EvalOptions, ExtraMetricCheck, FactorReading,
+    ForecastSeries, HourEvaluation, HourlyWeather, MetricCheck, MetricKind, MetricStatus,
+    PlannedPeriod, RiskLevel, Role, TaskSpec, ThresholdDirection, TimeWindow, WorkingHours,
 };
 
 const METRIC_ORDER: [MetricKind; 9] = [
@@ -24,6 +24,12 @@ const METRIC_ORDER: [MetricKind; 9] = [
 /// Evaluate a single forecast hour against a task's thresholds.
 pub fn evaluate_hour(hour: &HourlyWeather, task: &TaskSpec) -> HourEvaluation {
     let thresholds = &task.thresholds;
+    let mut missing_data = Vec::new();
+    let is_missing_field = |canonical: &str| {
+        hour.missing_fields
+            .iter()
+            .any(|field| field == canonical || field == "all")
+    };
     let readings = [
         (thresholds.wind_speed_ms, Some(hour.wind_speed_ms)),
         (thresholds.wind_gust_ms, Some(hour.wind_gust_ms)),
@@ -46,6 +52,13 @@ pub fn evaluate_hour(hour: &HourlyWeather, task: &TaskSpec) -> HourEvaluation {
         .zip(readings)
         .filter_map(|(metric, (bound, actual))| {
             let bound = bound?;
+            let canonical = metric.canonical_field();
+            if is_missing_field(canonical) {
+                if !missing_data.iter().any(|item| item == canonical) {
+                    missing_data.push(canonical.to_owned());
+                }
+                return None;
+            }
             let actual = actual?;
             let warn = bound.effective_warn(metric);
             let status = if metric.is_lower_bound() {
@@ -76,21 +89,80 @@ pub fn evaluate_hour(hour: &HourlyWeather, task: &TaskSpec) -> HourEvaluation {
         })
         .collect();
 
+    let mut extra_checks = Vec::with_capacity(thresholds.extra.len());
+    for (var_id, bound) in &thresholds.extra {
+        let label = bound.label.clone().unwrap_or_else(|| var_id.clone());
+        let unit = bound.unit.clone().unwrap_or_default();
+        let warn = bound.effective_warn();
+        let actual = if is_missing_field(var_id) {
+            None
+        } else {
+            hour.extra.get(var_id).copied()
+        };
+        let status = match actual {
+            None => {
+                if !missing_data.iter().any(|item| item == var_id) {
+                    missing_data.push(var_id.clone());
+                }
+                MetricStatus::Exceeded
+            }
+            Some(value) => match bound.direction {
+                ThresholdDirection::Max => {
+                    if value >= bound.limit {
+                        MetricStatus::Exceeded
+                    } else if value >= warn {
+                        MetricStatus::Warn
+                    } else {
+                        MetricStatus::Ok
+                    }
+                }
+                ThresholdDirection::Min => {
+                    if value <= bound.limit {
+                        MetricStatus::Exceeded
+                    } else if value <= warn {
+                        MetricStatus::Warn
+                    } else {
+                        MetricStatus::Ok
+                    }
+                }
+            },
+        };
+        extra_checks.push(ExtraMetricCheck {
+            id: var_id.clone(),
+            label,
+            unit,
+            direction: bound.direction,
+            actual,
+            warn,
+            limit: bound.limit,
+            status,
+        });
+    }
+
     HourEvaluation {
         local_time: hour.local_time,
         epoch_ms: hour.epoch_ms,
         suitable: checks
             .iter()
-            .all(|check| check.status != MetricStatus::Exceeded),
+            .all(|check| check.status != MetricStatus::Exceeded)
+            && extra_checks
+                .iter()
+                .all(|check| check.status != MetricStatus::Exceeded)
+            && missing_data.is_empty(),
         has_warn: checks
             .iter()
-            .any(|check| check.status == MetricStatus::Warn),
+            .any(|check| check.status == MetricStatus::Warn)
+            || extra_checks
+                .iter()
+                .any(|check| check.status == MetricStatus::Warn),
         violated_metrics: checks
             .iter()
             .filter(|check| check.status == MetricStatus::Exceeded)
             .map(|check| check.metric)
             .collect(),
         checks,
+        extra_checks,
+        missing_data,
     }
 }
 
@@ -267,6 +339,14 @@ pub fn evaluate(
     if primary_hazards.is_empty() {
         primary_hazards = ranked_hazards(&hourly);
     }
+    let mut extra_hazards = ranked_extra_hazards(&planned_hours);
+    if extra_hazards.is_empty() {
+        extra_hazards = ranked_extra_hazards(&hourly);
+    }
+    let has_data_gaps = planned_hours
+        .iter()
+        .any(|hour| !hour.missing_data.is_empty())
+        || hourly.iter().any(|hour| !hour.missing_data.is_empty());
     let expected_improvement_at = match action {
         Action::Go => None,
         Action::Delay => recommended_window.as_ref().map(|window| window.start),
@@ -283,7 +363,7 @@ pub fn evaluate(
 
     AssessmentReport {
         role,
-        task: task.id,
+        task: task.id.clone(),
         site: forecast.site.clone(),
         planned,
         action,
@@ -297,6 +377,8 @@ pub fn evaluate(
         cache_age_hours: cache_status.age_hours,
         is_stale: cache_status.is_stale,
         uses_estimated_lightning: horizon.iter().any(|hour| hour.lightning_is_estimated),
+        extra_hazards,
+        has_data_gaps,
     }
 }
 
@@ -470,4 +552,21 @@ fn ranked_hazards(hours: &[HourEvaluation]) -> Vec<MetricKind> {
         .collect();
     counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     counts.into_iter().map(|(metric, _)| metric).collect()
+}
+
+fn ranked_extra_hazards(hours: &[HourEvaluation]) -> Vec<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for hour in hours {
+        for check in &hour.extra_checks {
+            if check.status == MetricStatus::Exceeded {
+                if let Some((_, count)) = counts.iter_mut().find(|(id, _)| id == &check.id) {
+                    *count += 1;
+                } else {
+                    counts.push((check.id.clone(), 1));
+                }
+            }
+        }
+    }
+    counts.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    counts.into_iter().map(|(id, _)| id).collect()
 }

@@ -51,6 +51,8 @@ fn weather(offset: i64) -> HourlyWeather {
         weather_code: None,
         cape_j_kg: None,
         lpi_j_kg: None,
+        extra: std::collections::BTreeMap::new(),
+        missing_fields: Vec::new(),
     }
 }
 
@@ -143,7 +145,7 @@ fn all_six_embedded_tasks_allow_a_fully_safe_planned_period() {
     let forecast = forecast(10);
     let minimums = [None, Some(5), Some(4), Some(5), Some(3), Some(2)];
     for (id, minimum) in TaskId::ALL.into_iter().zip(minimums) {
-        let task = task(id);
+        let task = task(id.clone());
         assert_eq!(task.min_consecutive_hours, minimum, "{id:?}");
         let report = assess(&forecast, &task, 0, 8);
         assert_eq!(report.action, Action::Go, "{id:?}");
@@ -167,7 +169,7 @@ fn all_six_embedded_tasks_block_lightning_at_the_exact_limit() {
         hour.lightning_probability_pct = 5.0;
     }
     for id in TaskId::ALL {
-        let report = assess(&forecast, &task(id), 0, 8);
+        let report = assess(&forecast, &task(id.clone()), 0, 8);
         assert_eq!(report.action, Action::NoGo, "{id:?}");
         assert_eq!(report.risk_level, RiskLevel::High, "{id:?}");
         assert!(report.recommended_window.is_none());
@@ -240,6 +242,7 @@ fn checks_and_all_violations_follow_the_prescribed_metric_order() {
         relative_humidity_pct: Some(ThresholdBound::new(1.0, None)),
         visibility_min_m: Some(ThresholdBound::new(20_000.0, None)),
         snowfall_cm_h: Some(ThresholdBound::new(0.0, None)),
+        extra: std::collections::BTreeMap::new(),
     };
     let mut hour = weather(0);
     hour.lightning_is_estimated = true;

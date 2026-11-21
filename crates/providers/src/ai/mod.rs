@@ -3,6 +3,11 @@ pub mod gemini;
 pub mod openai_chat;
 pub mod openai_responses;
 pub mod prompt;
+pub mod tools;
+
+pub use tools::{
+    AgentMessage, AgentTurnRequest, AgentTurnResponse, TokenUsage, ToolCall, ToolDefinition,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +54,17 @@ pub trait AiProtocol: Send + Sync {
     ) -> Result<HttpRequest, ProviderError>;
 
     fn parse_response(&self, response: &HttpResponse) -> Result<String, ProviderError>;
+
+    fn build_tool_request(
+        &self,
+        config: &AiConfig,
+        turn: &AgentTurnRequest,
+    ) -> Result<HttpRequest, ProviderError>;
+
+    fn parse_tool_response(
+        &self,
+        response: &HttpResponse,
+    ) -> Result<AgentTurnResponse, ProviderError>;
 }
 
 pub fn protocol_for(kind: AiProtocolKind) -> Option<Box<dyn AiProtocol>> {

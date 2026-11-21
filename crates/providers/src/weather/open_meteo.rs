@@ -159,6 +159,8 @@ impl WeatherProvider for OpenMeteoProvider {
                 weather_code,
                 cape_j_kg,
                 lpi_j_kg,
+                extra: BTreeMap::new(),
+                missing_fields: Vec::new(),
             });
         }
         Ok(ForecastSeries {
