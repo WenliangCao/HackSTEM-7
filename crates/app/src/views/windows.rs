@@ -787,11 +787,18 @@ fn weekly_plan_card(
                                 .child(
                                     text(move || {
                                         plan.with(|plan| {
-                                            t!(
-                                                "weekly_plan_summary",
-                                                scheduled = plan.scheduled.len(),
-                                                crews = plan.crew_size
-                                            )
+                                            if plan.crew_size == 1 {
+                                                t!(
+                                                    "weekly_plan_summary_single",
+                                                    scheduled = plan.scheduled.len()
+                                                )
+                                            } else {
+                                                t!(
+                                                    "weekly_plan_summary_plural",
+                                                    scheduled = plan.scheduled.len(),
+                                                    crews = plan.crew_size
+                                                )
+                                            }
                                         })
                                     })
                                     .text_size(px(12.0))
@@ -844,12 +851,21 @@ fn weekly_plan_why_button(
         .on_press(move || {
             let site = store.current_site().name;
             let (crews, locale) = plan.with(|plan| (plan.crew_size, store.locale.get()));
-            let template = localized(
-                locale,
-                "Explain this week's plan for {site} with {crews} crew(s).",
-                "Erkläre den Wochenplan für {site} mit {crews} Team(s).",
-                "Explica el plan semanal para {site} con {crews} equipo(s).",
-            );
+            let template = if crews == 1 {
+                localized(
+                    locale,
+                    "Explain this week's plan for {site} with 1 crew.",
+                    "Erkläre den Wochenplan für {site} mit 1 Team.",
+                    "Explica el plan semanal para {site} con 1 equipo.",
+                )
+            } else {
+                localized(
+                    locale,
+                    "Explain this week's plan for {site} with {crews} crews.",
+                    "Erkläre den Wochenplan für {site} mit {crews} Teams.",
+                    "Explica el plan semanal para {site} con {crews} equipos.",
+                )
+            };
             let question = template
                 .replace("{site}", &site)
                 .replace("{crews}", &crews.to_string());

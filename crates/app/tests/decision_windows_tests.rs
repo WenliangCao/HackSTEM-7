@@ -436,6 +436,7 @@ fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes(
         app.screen()
             .matches("id:weekly-plan-day-2026-12-03 >> text:Thu 03")?
     );
+    assert!(app.shows("3 scheduled · 1 crew"));
 
     let nodes = app.screen().layout_nodes();
     let slot_top = |task: &str| {
@@ -453,7 +454,7 @@ fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes(
     app.press("id:weekly-plan-crew-2")?;
     assert!(app.screen().selected("id:weekly-plan-crew-2")?);
     app.wait_for("id:weekly-plan-slot-major_corrective_maintenance >> text:Crew 2")?;
-    assert!(app.shows("3 scheduled · 2 crew(s)"));
+    assert!(app.shows("3 scheduled · 2 crews"));
     Ok(())
 }
 

@@ -101,6 +101,13 @@ fn RoleAwareAlertsHarness() -> impl IntoElement {
             .test_id("select-technician-role"),
         )
         .child(
+            app_button("Manager with 1 crew", ButtonVariant::Secondary, move || {
+                store.set_weekly_plan_crew_size(1);
+                store.select_role(Role::SiteManager);
+            })
+            .test_id("select-manager-single-role"),
+        )
+        .child(
             app_button(
                 "Manager with 3 crews",
                 ButtonVariant::Secondary,
@@ -281,25 +288,184 @@ fn open_settings(app: &mut Headless) -> Result<(), String> {
 
 #[test]
 fn assistant_chips_show_grounded_offline_answers() -> Result<(), String> {
-    let network = no_network();
-    let mut app = start::<App>(storage(true), network.clone())?;
-    app.press("id:nav-tab-assistant")?;
-    app.wait_for("text:Choose a question below or ask about your current task.")?;
+    let cases = [
+        (
+            "en",
+            [
+                "Can I move this task from Tuesday to Wednesday?",
+                "Can one technician safely perform two tasks at the same site tomorrow?",
+                "What is the earliest time window for this maintenance activity?",
+            ],
+            [
+                "offline_assess_task_1-0",
+                "offline_plan_week_1-0",
+                "offline_find_windows_1-0",
+            ],
+            "Checked Wed",
+            "Offline advisor",
+        ),
+        (
+            "de",
+            [
+                "Kann ich diese Aufgabe von Dienstag auf Mittwoch verlegen?",
+                "Kann ein Techniker morgen zwei Aufgaben am selben Standort sicher erledigen?",
+                "Was ist das früheste Zeitfenster für diese Wartungsaktivität?",
+            ],
+            [
+                "offline_assess_task_1-0",
+                "offline_plan_week_1-0",
+                "offline_find_windows_1-0",
+            ],
+            "Geprüft Mi",
+            "Offline-Berater",
+        ),
+        (
+            "es",
+            [
+                "¿Puedo mover esta tarea del martes al miércoles?",
+                "¿Puede un técnico realizar con seguridad dos tareas en el mismo sitio mañana?",
+                "¿Cuál es la ventana de tiempo más temprana para esta actividad de mantenimiento?",
+            ],
+            [
+                "offline_assess_task_1-0",
+                "offline_plan_week_1-0",
+                "offline_find_windows_1-0",
+            ],
+            "Consultado mié",
+            "Asesor sin conexión",
+        ),
+    ];
+    let chip_ids = ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"];
 
-    app.press("id:chip-move-tomorrow")?;
-    app.wait_for("text:/^Rescheduling:/")?;
-    assert_eq!(app.screen().count("text:Move to tomorrow?")?, 2);
-    app.press("id:chip-two-tasks")?;
-    app.wait_for("text:/^Both tasks/")?;
-    assert_eq!(app.screen().count("text:Two tasks tomorrow?")?, 2);
-    app.press("id:chip-earliest")?;
-    app.wait_for("text:/^Earliest suitable window found/")?;
-    assert_eq!(app.screen().count("text:Earliest safe window?")?, 2);
-    app.wait_for("text:/Schedule the task in this window/")?;
-    assert_eq!(app.screen().count("text:Offline advisor")?, 3);
-    assert!(!app.shows("Offline Deterministic"));
-    assert!(!app.shows("Choose a question below or ask about your current task."));
-    assert!(network.requests().is_empty());
+    for (locale, questions, tool_cards, wednesday_title, source) in cases {
+        for (index, question) in questions.into_iter().enumerate() {
+            let network = no_network();
+            let storage = MemoryStorage::new([
+                (OFFLINE_KEY.to_owned(), "1".to_owned()),
+                ("hackstem.language_pref.v1".to_owned(), locale.to_owned()),
+            ]);
+            let mut app = start::<App>(storage, network.clone())?;
+            app.press("id:nav-tab-assistant")?;
+            app.wait_for(&format!("id:{}", chip_ids[index]))?;
+            app.press(&format!("id:{}", chip_ids[index]))?;
+            app.wait_for(&format!("id:tool-card-{}", tool_cards[index]))?;
+            assert_eq!(
+                app.screen()
+                    .texts()
+                    .into_iter()
+                    .filter(|visible| *visible == question)
+                    .count(),
+                2,
+                "Expected the chip and submitted question to show {question:?}; visible text: {:?}",
+                app.screen().texts()
+            );
+            assert!(app.shows(source));
+            match index {
+                0 => assert!(
+                    app.screen()
+                        .texts()
+                        .iter()
+                        .any(|visible| visible.contains(wednesday_title))
+                ),
+                1 => assert!(app.shows(match locale {
+                    "en" => "Weekly crew plan",
+                    "de" => "Wöchentlicher Einsatzplan",
+                    _ => "Plan semanal de equipo",
+                })),
+                _ => {
+                    let title_fragment = match locale {
+                        "en" => "Found",
+                        "de" => "Zeitfenster für",
+                        _ => "ventanas para",
+                    };
+                    assert!(
+                        app.screen()
+                            .texts()
+                            .iter()
+                            .any(|visible| visible.contains(title_fragment))
+                    );
+                }
+            }
+            assert!(network.requests().is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn assistant_quick_questions_fit_narrow_mobile_touch_targets() -> Result<(), String> {
+    for (os, width, height, min_target) in [
+        (Os::Ios, 390.0, 844.0, 44.0),
+        (Os::Android, 412.0, 915.0, 48.0),
+    ] {
+        for locale in ["en", "de", "es"] {
+            let root = Root::of::<App>()
+                .url_schemes(["fieldsafety"])
+                .tokens(embedded_theme_tokens())
+                .translations(embedded_translations());
+            let mut config = EngineConfig::new(root);
+            config.viewport = Size::new(px(width), px(height));
+            config.environment.os = os;
+            config.environment.reduce_motion = true;
+            config.storage = Some(MemoryStorage::new([
+                (OFFLINE_KEY.to_owned(), "1".to_owned()),
+                ("hackstem.language_pref.v1".to_owned(), locale.to_owned()),
+            ]));
+            let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+            app.first_render()?;
+            app.open_with_url("fieldsafety://open?tab=assistant")?;
+            app.wait_for("id:assistant-input")?;
+
+            for (font_scale, scheme) in [(1.0, ColorScheme::Light), (1.3, ColorScheme::Dark)] {
+                app.set_environment("appearance and text size", |environment| {
+                    environment.color_scheme = scheme;
+                    environment.font_scale = font_scale;
+                })?;
+                let nodes = app.screen().layout_nodes();
+                let node = |id| {
+                    nodes
+                        .iter()
+                        .find(|node| node.test_id.as_deref() == Some(id))
+                        .unwrap_or_else(|| panic!("missing layout node {id}"))
+                };
+                let conversation = node("assistant-conversation").bounds;
+                let input = node("assistant-input").bounds;
+                for id in ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"] {
+                    let context = format!("{os:?}, {locale}, font scale {font_scale}, {id}");
+                    let chip = node(id);
+                    let bounds = chip.bounds;
+                    assert!(
+                        bounds.size.height >= px(min_target) && bounds.size.width >= px(min_target),
+                        "{context}: touch target below {min_target}pt: {bounds:?}"
+                    );
+                    let right = bounds.origin.x + bounds.size.width;
+                    let bottom = bounds.origin.y + bounds.size.height;
+                    assert!(
+                        bounds.origin.x >= px(0.0) && right <= px(width),
+                        "{context}: button extends outside the viewport: {bounds:?}"
+                    );
+                    let label = nodes
+                        .iter()
+                        .find(|node| node.parent == chip.id && node.text.is_some())
+                        .expect("quick question label")
+                        .bounds;
+                    assert!(
+                        label.origin.x >= bounds.origin.x
+                            && label.origin.x + label.size.width <= right
+                            && label.origin.y >= bounds.origin.y
+                            && label.origin.y + label.size.height <= bottom,
+                        "{context}: label extends outside its button: {label:?}, {bounds:?}"
+                    );
+                    assert!(
+                        conversation.size.height > bounds.size.height
+                            && conversation.origin.y + conversation.size.height <= bounds.origin.y
+                            && bottom <= input.origin.y,
+                        "{context}: question must fit between the conversation and composer"
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -622,6 +788,31 @@ fn alerts_role_copy_changes_for_technician_and_manager_crews() -> Result<(), Str
     app.wait_for("text:Prepare to descend")?;
     app.press("id:select-manager-role")?;
     app.wait_for("text:/^Reschedule .*affecting 3 technicians/")?;
+    Ok(())
+}
+
+#[test]
+fn manager_alert_badge_uses_singular_and_plural_forms_in_all_locales() -> Result<(), String> {
+    let cases = [
+        (
+            "en",
+            "Manager dispatch · 1 crew",
+            "Manager dispatch · 3 crews",
+        ),
+        ("de", "Leitung · 1 Team", "Leitung · 3 Teams"),
+        ("es", "Supervisión · 1 equipo", "Supervisión · 3 equipos"),
+    ];
+    for (locale, singular, plural) in cases {
+        let storage = MemoryStorage::new([
+            (OFFLINE_KEY.to_owned(), "1".to_owned()),
+            ("hackstem.language_pref.v1".to_owned(), locale.to_owned()),
+        ]);
+        let mut app = start::<RoleAwareAlertsHarness>(storage, no_network())?;
+        app.press("id:select-manager-single-role")?;
+        assert!(app.shows(singular));
+        app.press("id:select-manager-role")?;
+        assert!(app.shows(plural));
+    }
     Ok(())
 }
 

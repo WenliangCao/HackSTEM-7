@@ -1,10 +1,10 @@
-use hackstem_core::{Action, LocaleCode, TaskId, WhatIfIntentKind};
+use hackstem_core::{Action, LocaleCode, TaskId};
 use hackstem_providers::AiProtocolKind;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{ChatMessage, ToolCardEntry, ai_protocol_display_name, app_store};
-use crate::ui::controls::{chip_button, empty_state, styled_input};
+use crate::ui::controls::{empty_state, prompt_button, styled_input};
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, PRESS_SCALE, enter_fade_up};
 use crate::ui::theme::{
@@ -23,20 +23,17 @@ pub fn assistant_view() -> impl IntoElement {
         store.ask_what_if_freeform(question);
         draft.set(String::new());
     };
-    let quick_action = move |key: &'static str, id: &'static str, intent| {
-        chip_button(
-            move || t!(key),
-            || false,
+    let quick_action = move |key: &'static str, id: &'static str| {
+        prompt_button(
+            move || t!(key).into(),
+            id,
+            move || store.loading_ai.get(),
             move || {
                 if !store.loading_ai.get_untracked() {
-                    store.ask_what_if_chip(intent, t!(key));
+                    store.ask_what_if_freeform(t!(key));
                 }
             },
         )
-        .test_id(id)
-        .accessibility_label(move || Some(t!(key).into()))
-        .disabled_style(|style| style.opacity(0.5))
-        .disabled(move || store.loading_ai.get())
     };
 
     view()
@@ -104,21 +101,9 @@ pub fn assistant_view() -> impl IntoElement {
                 .flex_wrap()
                 .flex_shrink_0()
                 .gap_2()
-                .child(quick_action(
-                    "chip_move_tomorrow",
-                    "chip-move-tomorrow",
-                    WhatIfIntentKind::Reschedule,
-                ))
-                .child(quick_action(
-                    "chip_two_tasks",
-                    "chip-two-tasks",
-                    WhatIfIntentKind::ChainTasks,
-                ))
-                .child(quick_action(
-                    "chip_earliest",
-                    "chip-earliest",
-                    WhatIfIntentKind::EarliestWindow,
-                )),
+                .child(quick_action("chip_move_tomorrow", "chip-move-tomorrow"))
+                .child(quick_action("chip_two_tasks", "chip-two-tasks"))
+                .child(quick_action("chip_earliest", "chip-earliest")),
         )
         .child(
             view()

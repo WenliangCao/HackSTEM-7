@@ -58,6 +58,41 @@ pub fn app_button(
         )
 }
 
+pub fn prompt_button(
+    label: impl Fn() -> SharedString + Copy + 'static,
+    test_id: &'static str,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .test_id(test_id)
+        .accessibility_label(move || Some(label()))
+        .disabled(disabled)
+        .min_h(px(48.0))
+        .min_w(px(0.0))
+        .max_w(percentage(1.0))
+        .px_3()
+        .py_2()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .transition_transform()
+        .duration(FAST_MS)
+        .hover(|style| style.opacity(0.92))
+        .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
+        .when(reduce_motion(), |el| el.active(|s| s.opacity(0.8)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|style| style.opacity(0.5))
+        .on_press(on_press)
+        .child(
+            text(label)
+                .min_w(px(0.0))
+                .text_base()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().card_foreground),
+        )
+}
+
 pub fn chip_button(
     label: impl IntoReactive<SharedString>,
     is_selected: impl Fn() -> bool + Copy + 'static,

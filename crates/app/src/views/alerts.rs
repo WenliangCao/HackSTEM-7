@@ -317,10 +317,14 @@ fn alert_row(store: AppStore, alert: ReadSignal<MergedFieldAlert>) -> impl IntoE
 fn alert_role_badge(store: AppStore) -> impl IntoElement {
     compact_tag(move || match store.role.get() {
         Role::SiteTechnician => t!("alerts_role_technician_badge"),
-        Role::SiteManager => t!(
-            "alerts_role_manager_badge",
-            crews = store.weekly_plan_crew_size.get().max(1)
-        ),
+        Role::SiteManager => {
+            let crews = store.weekly_plan_crew_size.get().max(1);
+            if crews == 1 {
+                t!("alerts_role_manager_badge_single")
+            } else {
+                t!("alerts_role_manager_badge_plural", crews = crews)
+            }
+        }
     })
 }
 

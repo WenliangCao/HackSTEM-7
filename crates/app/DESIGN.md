@@ -35,7 +35,7 @@ Feature screens compose ONLY `src/ui/` controls + NSH layout primitives (`view`,
 - `theme.rs`: Semantic token accessors (`go_tone`, `caution_tone`, `nogo_tone`, `brand_tone`, `neutral_tone`, `text_subtle`, `hero_foreground`, `hero_chip_bg`, `primary_button_bg`, `primary_button_fg`, `switch_track_off`, `switch_thumb`, `scrim_color`, `grabber_color`)
 - `icons.rs`: Unified vector SVG library (`Icon`, `icon_view`, `dynamic_icon_view`, `icon_tile`)
 - `motion.rs`: Shared duration/easing/scale tokens (`INSTANT_MS = 120`, `FAST_MS = 180`, `BASE_MS = 240`, `PRESS_SCALE = 0.97`, `enter_fade_up`, `enter_fade_down`, `reduce_motion` guards)
-- `controls.rs`: `app_button`, `chip_button`, `surface_card`, `grouped_card`, `list_divider`, `sheet_grabber`, `segmented_container`, `segmented_option`, `status_badge`, `section_title`, `styled_input`, `styled_switch`, `alert_banner`, `empty_state`
+- `controls.rs`: `app_button`, `prompt_button`, `chip_button`, `surface_card`, `grouped_card`, `list_divider`, `sheet_grabber`, `segmented_container`, `segmented_option`, `status_badge`, `section_title`, `styled_input`, `styled_switch`, `alert_banner`, `empty_state`
 
 ## Motion Inventory (Required per `nsh-design-guides`)
 
