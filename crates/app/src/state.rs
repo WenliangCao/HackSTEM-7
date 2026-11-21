@@ -2,19 +2,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::agent::{
-    AgentConversation, AgentStep, CopilotMessage, CopilotReply, CopilotToolCall, CopilotTurnDriver,
-    ConversationTurn, build_copilot_system_prompt, offline_copilot_answer, record_tool_output,
+    AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotReply, CopilotToolCall,
+    CopilotToolRecord, CopilotTurnDriver, build_copilot_system_prompt, offline_copilot_answer,
+    record_tool_output, validate_grounding,
 };
 use hackstem_core::planner::{WeeklyPlan, configured_manager_tasks, plan_week};
 use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
 use hackstem_core::{
-    Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
-    LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel,
-    Role, ScheduledAlert, Site, SitesConfig, TaskId, TaskSpec, TasksConfig, WhatIfIntentKind,
-    WorkingHours, alerts, cache, config, evaluator, offline_advisor, sms, what_if,
+    Action, AdvisorOutput, AlertSeverity, AppConfig, AssessmentReport, CacheStatus, DailyBriefing,
+    EvalOptions, ForecastSeries, LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod,
+    ProvidersConfig, RiskLevel, Role, ScheduledAlert, Site, SitesConfig, TaskId, TaskSpec,
+    TasksConfig, WhatIfIntentKind, WorkingHours, alerts, briefing, cache, config, evaluator,
+    offline_advisor, sms, what_if,
 };
 use hackstem_providers::ai::prompt::{
-    build_assessment_explanation_prompt, build_what_if_explanation_prompt,
+    build_alert_polish_prompt, build_assessment_explanation_prompt,
+    build_what_if_explanation_prompt,
 };
 use hackstem_providers::ai::tools::{
     AgentMessage as ProviderAgentMessage, AgentTurnRequest, ToolCall as ProviderToolCall,
@@ -195,6 +198,8 @@ pub struct AppStore {
     pub report: Signal<AssessmentReport>,
     pub advice: Signal<AdvisorOutput>,
     pub alerts_timeline: Signal<Vec<ScheduledAlert>>,
+    pub daily_briefings: Signal<Vec<DailyBriefing>>,
+    pub alert_polish_note: Signal<Option<SharedString>>,
     pub sms_preview: Signal<SharedString>,
     pub sms_outbox: Signal<Vec<SmsOutboxEntry>>,
     pub notif_status: Signal<SharedString>,
@@ -208,8 +213,10 @@ pub struct AppStore {
     providers_config: Stored<ProvidersConfig>,
     next_id: Stored<u64>,
     scheduled_ios_ids: Stored<Vec<String>>,
+    scheduled_briefing_ids: Stored<Vec<String>>,
     running_fetch: Stored<Option<Spawned<()>>>,
     running_ai: Stored<Option<Spawned<()>>>,
+    running_alert_polish: Stored<Option<Spawned<()>>>,
     copilot_history: Stored<AgentConversation>,
 }
 
@@ -303,7 +310,35 @@ impl AppStore {
         let initial_cache =
             cache::compute_cache_status(&initial_forecast, now_ms, app_config.stale_after_hours);
         let initial_advice = offline_advisor::explain_assessment(&initial_report, initial_locale);
-        let initial_alerts = alerts::generate_alert_timeline(&initial_report);
+        let initial_crew_size = 1;
+        let initial_alerts = alerts::generate_role_aware_alert_timeline(
+            &initial_report,
+            initial_locale,
+            initial_crew_size,
+        );
+        let initial_briefings = briefing::build_daily_briefing_schedule(
+            &initial_forecast,
+            &tasks_config,
+            &initial_task,
+            initial_role,
+            initial_locale,
+            initial_crew_size,
+            eval_opts,
+        );
+        let initial_briefing_ids: Vec<_> = if ios_notif::sync_daily_briefing_notifications(
+            &[],
+            &initial_briefings,
+            &initial_forecast.site.timezone,
+        )
+        .is_ok()
+        {
+            initial_briefings
+                .iter()
+                .map(|briefing| briefing.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let initial_sms = SharedString::from(sms::format_merged_alerts_sms(
             &initial_report,
             &initial_alerts,
@@ -338,6 +373,8 @@ impl AppStore {
             report: signal(initial_report),
             advice: signal(initial_advice),
             alerts_timeline: signal(initial_alerts),
+            daily_briefings: signal(initial_briefings),
+            alert_polish_note: signal(None),
             sms_preview: signal(initial_sms),
             sms_outbox: signal(Vec::new()),
             notif_status: signal(SharedString::from("")),
@@ -350,8 +387,10 @@ impl AppStore {
             providers_config: stored(providers_config),
             next_id: stored(1),
             scheduled_ios_ids: stored(Vec::new()),
+            scheduled_briefing_ids: stored(initial_briefing_ids),
             running_fetch: stored(None),
             running_ai: stored(None),
+            running_alert_polish: stored(None),
             copilot_history: stored(AgentConversation::new()),
         };
         set_locale(Locale::parse(initial_locale.as_str()));
@@ -465,6 +504,7 @@ impl AppStore {
         let clamped = crew_size.clamp(1, 6);
         if self.weekly_plan_crew_size.get_untracked() != clamped {
             self.weekly_plan_crew_size.set(clamped);
+            self.recompute();
         }
     }
 
@@ -486,7 +526,14 @@ impl AppStore {
             post_window_buffer_hours: self.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(self.app_config.with(|c| c.working_hours)),
         };
-        plan_week(&forecast, &manager_tasks, crew_size, start_date, 7, eval_opts)
+        plan_week(
+            &forecast,
+            &manager_tasks,
+            crew_size,
+            start_date,
+            7,
+            eval_opts,
+        )
     }
 
     pub fn select_task(&self, task: TaskId) {
@@ -680,7 +727,12 @@ impl AppStore {
         };
         let report = evaluator::evaluate(&forecast, role, &spec, planned, eval_opts);
         let c_status = cache::compute_cache_status(&forecast, now_ms, stale_after);
-        let timeline = alerts::generate_alert_timeline(&report);
+        let crew_size = self.weekly_plan_crew_size.get_untracked().max(1);
+        let timeline = alerts::generate_role_aware_alert_timeline(&report, locale, crew_size);
+        let tasks = self.tasks_config.get_untracked();
+        let briefings = briefing::build_daily_briefing_schedule(
+            &forecast, &tasks, &task, role, locale, crew_size, eval_opts,
+        );
         let sms_text = SharedString::from(sms::format_merged_alerts_sms(&report, &timeline));
         let offline_advice = offline_advisor::explain_assessment(&report, locale);
 
@@ -695,15 +747,81 @@ impl AppStore {
             let next_ids = pre_armed.iter().map(|a| a.id.clone()).collect();
             self.scheduled_ios_ids.with(|v| *v = next_ids);
         }
+        let previous_briefing_ids = self.scheduled_briefing_ids.with(|ids| ids.clone());
+        if ios_notif::sync_daily_briefing_notifications(
+            &previous_briefing_ids,
+            &briefings,
+            &forecast.site.timezone,
+        )
+        .is_ok()
+        {
+            let next_ids = briefings
+                .iter()
+                .map(|briefing| briefing.id.clone())
+                .collect();
+            self.scheduled_briefing_ids.with(|ids| *ids = next_ids);
+        }
+        self.daily_briefings.set(briefings);
+        self.alert_polish_note.set(None);
 
         batch(|| {
             self.cache_status.set(c_status);
             self.report.set(report);
-            self.alerts_timeline.set(timeline);
+            self.alerts_timeline.set(timeline.clone());
             self.sms_preview.set(sms_text);
             self.advice.set(offline_advice);
         });
+        self.refresh_alert_polish(&timeline, role, locale, crew_size);
         self.refresh_ai_explanation();
+    }
+
+    fn refresh_alert_polish(
+        &self,
+        timeline: &[ScheduledAlert],
+        role: Role,
+        locale: LocaleCode,
+        crew_size: usize,
+    ) {
+        if let Some(previous) = self.running_alert_polish.replace(None) {
+            previous.cancel();
+        }
+        let cfg = self.ai_config.get_untracked();
+        if self.offline_mode.get_untracked()
+            || cfg.protocol == AiProtocolKind::Offline
+            || timeline.is_empty()
+        {
+            return;
+        }
+        let Some(proto) = protocol_for(cfg.protocol) else {
+            return;
+        };
+        let first_alert = timeline[0].clone();
+        let copy = alerts::format_role_alert_copy(&first_alert, role, locale, crew_size);
+        let prompt = build_alert_polish_prompt(&copy, &first_alert, role, locale);
+        let Ok(request) = proto.build_request(&cfg, &prompt) else {
+            return;
+        };
+        let store = *self;
+        let timeout_secs = cfg.timeout_secs.max(1);
+        let task = spawn(async move {
+            let polished = net::execute_http_with_timeout(request, timeout_secs)
+                .await
+                .and_then(|response| {
+                    proto
+                        .parse_response(&response)
+                        .map_err(|error| error.to_string())
+                });
+            if let Ok(candidate) = polished {
+                let candidate = candidate.trim();
+                if !candidate.is_empty() && alert_polish_is_grounded(candidate, &copy, &first_alert)
+                {
+                    store
+                        .alert_polish_note
+                        .set(Some(candidate.to_owned().into()));
+                }
+            }
+        });
+        self.running_alert_polish.replace(Some(task));
     }
 
     fn apply_forecast(&self, forecast: ForecastSeries, persist: bool) {
@@ -976,8 +1094,8 @@ impl AppStore {
             if map.contains_key(&site.id) {
                 continue;
             }
-            let series = store::load_forecast(&site.id)
-                .unwrap_or_else(|| load_fixture_forecast(&site));
+            let series =
+                store::load_forecast(&site.id).unwrap_or_else(|| load_fixture_forecast(&site));
             map.insert(site.id.clone(), series);
         }
         map
@@ -1171,9 +1289,7 @@ impl AppStore {
                             net::execute_http_with_timeout(http_req, cfg.timeout_secs.max(1))
                                 .await
                                 .and_then(|resp| {
-                                    proto
-                                        .parse_tool_response(&resp)
-                                        .map_err(|e| e.to_string())
+                                    proto.parse_tool_response(&resp).map_err(|e| e.to_string())
                                 });
                         match parsed {
                             Ok(model_turn) => {
@@ -1359,12 +1475,7 @@ impl AppStore {
                                 });
                             });
                             store.push_chat_with_tools(
-                                false,
-                                text,
-                                source,
-                                verdict,
-                                chip_cards,
-                                None,
+                                false, text, source, verdict, chip_cards, None,
                             );
                         });
                         return;
@@ -1563,4 +1674,68 @@ fn to_provider_message(message: &CopilotMessage) -> ProviderAgentMessage {
             content: content.clone(),
         },
     }
+}
+
+fn alert_polish_is_grounded(
+    candidate: &str,
+    copy: &alerts::RoleAlertCopy,
+    alert: &ScheduledAlert,
+) -> bool {
+    let grounded_facts = format!(
+        "{} {} {} {} {}",
+        copy.headline, copy.detail, copy.action_line, alert.headline, alert.detail
+    );
+    let record = CopilotToolRecord {
+        id: "alert_facts".to_owned(),
+        tool_name: "alert_facts".to_owned(),
+        arguments: serde_json::Value::Null,
+        title: grounded_facts.clone(),
+        summary: grounded_facts,
+        verdict: (alert.severity == AlertSeverity::Critical).then_some(Action::NoGo),
+        ok: true,
+        data: serde_json::Value::Null,
+    };
+    if validate_grounding(candidate, &[record]).is_err() {
+        return false;
+    }
+    alert.severity != AlertSeverity::Critical || critical_alert_copy_is_preserved(candidate, copy)
+}
+
+fn critical_alert_copy_is_preserved(candidate: &str, copy: &alerts::RoleAlertCopy) -> bool {
+    let text = candidate.to_lowercase();
+    let has_directive = match (copy.headline.as_str(), copy.action_line.as_str()) {
+        (headline, _) if headline.contains("Descend immediately") => text.contains("descend"),
+        (headline, _) if headline.contains("Sofort absteigen") => text.contains("absteig"),
+        (headline, _) if headline.contains("Desciende de inmediato") => text.contains("desciend"),
+        (headline, _) if headline.starts_with("Reschedule ") => ["reschedule", "safety"]
+            .iter()
+            .all(|term| text.contains(term)),
+        (headline, _) if headline.contains("verschieben") => {
+            text.contains("verschieb") && text.contains("sicher")
+        }
+        (headline, _) if headline.starts_with("Reprogramar ") => {
+            text.contains("reprogram") && text.contains("salvo")
+        }
+        (_, action_line) => text.contains(&action_line.to_lowercase()),
+    };
+    if !has_directive {
+        return false;
+    }
+    ![
+        "safe to proceed",
+        "continue work",
+        "continue working",
+        "go ahead",
+        "resume work",
+        "all clear",
+        "sicher weiterarbeiten",
+        "weiterarbeiten",
+        "freigegeben",
+        "todo despejado",
+        "seguro continuar",
+        "continuar trabajando",
+        "reanuda el trabajo",
+    ]
+    .iter()
+    .any(|contradiction| text.contains(contradiction))
 }

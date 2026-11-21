@@ -422,7 +422,8 @@ fn demo_turn(request: &Value) -> MockModelTurn {
     let today = extract_today(&system_text)
         .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
     let tomorrow = today + ChronoDuration::days(1);
-    let site = extract_paren_id(&system_text, "Current site:").unwrap_or_else(|| "hardegsen".into());
+    let site =
+        extract_paren_id(&system_text, "Current site:").unwrap_or_else(|| "hardegsen".into());
     let default_task = extract_paren_id(&system_text, "Current task:")
         .unwrap_or_else(|| "blade_delamination_repair".into());
     let question = if latest_user.is_empty() {
@@ -529,7 +530,9 @@ fn demo_turn(request: &Value) -> MockModelTurn {
         )]
     } else if has_any(
         &question,
-        &["15:00", "15.00", "15 uhr", "15 点", "15点", "15 h", "las 15"],
+        &[
+            "15:00", "15.00", "15 uhr", "15 点", "15点", "15 h", "las 15",
+        ],
     ) {
         vec![tool_call(
             "hourly_conditions",
@@ -580,20 +583,26 @@ fn demo_turn(request: &Value) -> MockModelTurn {
         )]
     } else if has_any(
         &question,
-        &["earliest", "früh", "frueh", "lo antes", "primera", "antes posible", "早"],
-    )
-        || has_any(
-            &question,
-            &[
-                "blade repair",
-                "blattreparatur",
-                "rotorblattreparatur",
-                "reparación de pala",
-                "reparacion de pala",
-                "修复",
-            ],
-        )
-    {
+        &[
+            "earliest",
+            "früh",
+            "frueh",
+            "lo antes",
+            "primera",
+            "antes posible",
+            "早",
+        ],
+    ) || has_any(
+        &question,
+        &[
+            "blade repair",
+            "blattreparatur",
+            "rotorblattreparatur",
+            "reparación de pala",
+            "reparacion de pala",
+            "修复",
+        ],
+    ) {
         vec![tool_call(
             "find_windows",
             json!({"task":"blade_delamination_repair", "site": site, "from_date": today.to_string(), "days": 7}),
@@ -796,7 +805,11 @@ fn summarize_tool_results(results: &[String], _question: &str) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if !joined.is_empty() {
-                parts.push(format!("{} {}", joined.join(" "), disclaimer).trim().to_owned());
+                parts.push(
+                    format!("{} {}", joined.join(" "), disclaimer)
+                        .trim()
+                        .to_owned(),
+                );
                 continue;
             }
         }
@@ -885,7 +898,9 @@ fn summarize_tool_results(results: &[String], _question: &str) -> String {
         if let Some(task_name) = parsed.get("name").and_then(Value::as_str)
             && let Some(h) = parsed.get("min_window_hours").and_then(Value::as_u64)
         {
-            parts.push(format!("Requirements for {task_name}: minimum window {h} h."));
+            parts.push(format!(
+                "Requirements for {task_name}: minimum window {h} h."
+            ));
             continue;
         }
         parts.push(format!("Deterministic tool result: {raw}"));

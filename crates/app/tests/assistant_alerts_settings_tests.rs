@@ -88,6 +88,32 @@ fn AlertsHarness() -> impl IntoElement {
         .child(alerts_view())
 }
 
+#[component]
+fn RoleAwareAlertsHarness() -> impl IntoElement {
+    let store = AppStore::new();
+    provide_context(store);
+    view()
+        .flex_1()
+        .child(
+            app_button("Technician", ButtonVariant::Secondary, move || {
+                store.select_role(Role::SiteTechnician)
+            })
+            .test_id("select-technician-role"),
+        )
+        .child(
+            app_button(
+                "Manager with 3 crews",
+                ButtonVariant::Secondary,
+                move || {
+                    store.set_weekly_plan_crew_size(3);
+                    store.select_role(Role::SiteManager);
+                },
+            )
+            .test_id("select-manager-role"),
+        )
+        .child(alerts_view())
+}
+
 fn storage(offline: bool) -> Arc<MemoryStorage> {
     MemoryStorage::new([(
         OFFLINE_KEY.to_owned(),
@@ -498,10 +524,7 @@ fn assistant_multi_turn_follow_up_preserves_task_and_site_context() -> Result<()
         StubRoute::Handler(Arc::new(|request, reply| {
             let body = request_json(&request.body);
             let msgs = body["messages"].as_array().expect("messages");
-            let last_user_idx = msgs
-                .iter()
-                .rposition(|m| m["role"] == "user")
-                .unwrap_or(0);
+            let last_user_idx = msgs.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
             let has_tool = msgs[last_user_idx..].iter().any(|m| m["role"] == "tool");
             let user_text = msgs
                 .iter()
@@ -556,7 +579,9 @@ fn assistant_multi_turn_follow_up_preserves_task_and_site_context() -> Result<()
     let messages = followup_req["messages"].as_array().expect("messages");
     assert!(
         messages.iter().any(|m| m["role"] == "user"
-            && m["content"].as_str().is_some_and(|c| c.contains("repair blades tomorrow"))),
+            && m["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("repair blades tomorrow"))),
         "follow-up request should include prior conversation history"
     );
     Ok(())
@@ -587,6 +612,28 @@ fn alerts_show_offline_ready_human_timeline_and_clean_sms_bubble() -> Result<(),
             "Alerts screen must not expose internal token `{forbidden}`"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn alerts_role_copy_changes_for_technician_and_manager_crews() -> Result<(), String> {
+    let mut app = start::<RoleAwareAlertsHarness>(storage(true), no_network())?;
+    app.wait_for("text:/^Descend immediately/")?;
+    app.wait_for("text:Prepare to descend")?;
+    app.press("id:select-manager-role")?;
+    app.wait_for("text:/^Reschedule .*affecting 3 technicians/")?;
+    Ok(())
+}
+
+#[test]
+fn alerts_daily_briefing_is_offline_ready_for_both_roles() -> Result<(), String> {
+    let mut app = start::<RoleAwareAlertsHarness>(storage(true), no_network())?;
+    app.wait_for("id:alerts-daily-briefing-card")?;
+    app.wait_for("text:/06:00 Briefing · .+today/")?;
+    app.wait_for("text:06:00 local · Offline ready")?;
+    app.press("id:select-manager-role")?;
+    app.wait_for("text:/06:00 Briefing · Weekly plan/")?;
+    app.wait_for("text:06:00 local · Offline ready")?;
     Ok(())
 }
 

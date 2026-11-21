@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod alerts;
+pub mod briefing;
 pub mod cache;
 pub mod config;
 pub mod evaluator;
@@ -13,6 +14,7 @@ pub mod tool_types;
 pub mod tools;
 pub mod what_if;
 
+pub use briefing::DailyBriefing;
 pub use config::{
     AiDefaultConfig, AppConfig, ConfigError, LpiBreakpoint, MyWeatherEnergyConfig,
     MyWeatherEnergyUnits, MyWeatherEnergyVariables, OpenMeteoConfig, ProvidersConfig, SitesConfig,
