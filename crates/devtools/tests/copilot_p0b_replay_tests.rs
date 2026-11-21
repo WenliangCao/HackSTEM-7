@@ -138,7 +138,9 @@ fn send_http_local(req: &HttpRequest) -> Result<HttpResponse, String> {
         raw.push_str(&format!("{k}: {v}\r\n"));
     }
     raw.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
-    stream.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
+    stream
+        .write_all(raw.as_bytes())
+        .map_err(|e| e.to_string())?;
     stream.write_all(body).map_err(|e| e.to_string())?;
 
     let mut resp_bytes = Vec::new();
@@ -188,7 +190,10 @@ where
     let proto = protocol_for(ai_cfg.protocol).expect("cloud protocol");
     let ctx = env.tool_ctx(locale, role);
     let site = &env.sites[0];
-    let task_spec = env.tasks.find(&TaskId::BladeDelaminationRepair).expect("blade task");
+    let task_spec = env
+        .tasks
+        .find(&TaskId::BladeDelaminationRepair)
+        .expect("blade task");
     let system = build_copilot_system_prompt(
         role,
         locale,
@@ -289,40 +294,140 @@ where
 fn standard_10_questions(locale: LocaleCode) -> [(&'static str, &'static str, &'static str); 10] {
     match locale {
         LocaleCode::En => [
-            ("Q1", "Can we move Tuesday's blade repair to Wednesday?", "assess_task"),
+            (
+                "Q1",
+                "Can we move Tuesday's blade repair to Wednesday?",
+                "assess_task",
+            ),
             ("Q2", "Can one person do two tasks tomorrow?", "plan_week"),
-            ("Q3", "When is the earliest safe window for blade repair?", "find_windows"),
+            (
+                "Q3",
+                "When is the earliest safe window for blade repair?",
+                "find_windows",
+            ),
             ("Q4", "Why not after 15:00?", "hourly_conditions"),
-            ("Q5", "Which days next week are suitable for crane operation?", "plan_week"),
-            ("Q6", "Which wind farm is best for inspection tomorrow?", "compare_sites"),
-            ("Q7", "What does 32% lightning probability mean?", "task_requirements"),
-            ("Q8", "What should I do if thunder starts while working?", "safety_guidance"),
+            (
+                "Q5",
+                "Which days next week are suitable for crane operation?",
+                "plan_week",
+            ),
+            (
+                "Q6",
+                "Which wind farm is best for inspection tomorrow?",
+                "compare_sites",
+            ),
+            (
+                "Q7",
+                "What does 32% lightning probability mean?",
+                "task_requirements",
+            ),
+            (
+                "Q8",
+                "What should I do if thunder starts while working?",
+                "safety_guidance",
+            ),
             ("Q9", "What about Thursday?", "assess_task"),
-            ("Q10", "When is the earliest blade repair window?", "find_windows"),
+            (
+                "Q10",
+                "When is the earliest blade repair window?",
+                "find_windows",
+            ),
         ],
         LocaleCode::De => [
-            ("Q1", "Kann die Rotorblattreparatur von Dienstag auf Mittwoch verschoben werden?", "assess_task"),
-            ("Q2", "Kann eine Person morgen zwei Aufgaben erledigen?", "plan_week"),
-            ("Q3", "Wann ist das früheste Zeitfenster für die Rotorblattreparatur?", "find_windows"),
-            ("Q4", "Warum geht es nach 15 Uhr nicht?", "hourly_conditions"),
-            ("Q5", "Welche Tage nächste Woche eignen sich für den Kranbetrieb?", "plan_week"),
-            ("Q6", "Welcher Windpark ist morgen am besten für eine Inspektion?", "compare_sites"),
-            ("Q7", "Was bedeutet 32% Blitzwahrscheinlichkeit?", "task_requirements"),
-            ("Q8", "Was soll ich tun, wenn es bei der Arbeit donnert?", "safety_guidance"),
+            (
+                "Q1",
+                "Kann die Rotorblattreparatur von Dienstag auf Mittwoch verschoben werden?",
+                "assess_task",
+            ),
+            (
+                "Q2",
+                "Kann eine Person morgen zwei Aufgaben erledigen?",
+                "plan_week",
+            ),
+            (
+                "Q3",
+                "Wann ist das früheste Zeitfenster für die Rotorblattreparatur?",
+                "find_windows",
+            ),
+            (
+                "Q4",
+                "Warum geht es nach 15 Uhr nicht?",
+                "hourly_conditions",
+            ),
+            (
+                "Q5",
+                "Welche Tage nächste Woche eignen sich für den Kranbetrieb?",
+                "plan_week",
+            ),
+            (
+                "Q6",
+                "Welcher Windpark ist morgen am besten für eine Inspektion?",
+                "compare_sites",
+            ),
+            (
+                "Q7",
+                "Was bedeutet 32% Blitzwahrscheinlichkeit?",
+                "task_requirements",
+            ),
+            (
+                "Q8",
+                "Was soll ich tun, wenn es bei der Arbeit donnert?",
+                "safety_guidance",
+            ),
             ("Q9", "Und Donnerstag?", "assess_task"),
-            ("Q10", "Was bedeutet 32% Gewitterwahrscheinlichkeit?", "task_requirements"),
+            (
+                "Q10",
+                "Was bedeutet 32% Gewitterwahrscheinlichkeit?",
+                "task_requirements",
+            ),
         ],
         LocaleCode::Es => [
-            ("Q1", "¿Podemos mover la reparación de pala del martes al miércoles?", "assess_task"),
-            ("Q2", "¿Puede una persona hacer dos tareas mañana?", "plan_week"),
-            ("Q3", "¿Cuándo es la primera ventana segura para reparación de pala?", "find_windows"),
-            ("Q4", "¿Por qué no después de las 15:00?", "hourly_conditions"),
-            ("Q5", "¿Qué días de la próxima semana son aptos para la grúa?", "plan_week"),
-            ("Q6", "¿Qué parque es mejor mañana para inspección?", "compare_sites"),
-            ("Q7", "¿Qué significa el 32% de probabilidad de rayos?", "task_requirements"),
-            ("Q8", "¿Qué hago si truena mientras estoy trabajando?", "safety_guidance"),
+            (
+                "Q1",
+                "¿Podemos mover la reparación de pala del martes al miércoles?",
+                "assess_task",
+            ),
+            (
+                "Q2",
+                "¿Puede una persona hacer dos tareas mañana?",
+                "plan_week",
+            ),
+            (
+                "Q3",
+                "¿Cuándo es la primera ventana segura para reparación de pala?",
+                "find_windows",
+            ),
+            (
+                "Q4",
+                "¿Por qué no después de las 15:00?",
+                "hourly_conditions",
+            ),
+            (
+                "Q5",
+                "¿Qué días de la próxima semana son aptos para la grúa?",
+                "plan_week",
+            ),
+            (
+                "Q6",
+                "¿Qué parque es mejor mañana para inspección?",
+                "compare_sites",
+            ),
+            (
+                "Q7",
+                "¿Qué significa el 32% de probabilidad de rayos?",
+                "task_requirements",
+            ),
+            (
+                "Q8",
+                "¿Qué hago si truena mientras estoy trabajando?",
+                "safety_guidance",
+            ),
             ("Q9", "¿Y el jueves?", "assess_task"),
-            ("Q10", "¿Cuándo es lo antes posible para la reparación de pala?", "find_windows"),
+            (
+                "Q10",
+                "¿Cuándo es lo antes posible para la reparación de pala?",
+                "find_windows",
+            ),
         ],
     }
 }
@@ -346,7 +451,8 @@ fn p0b_all_10_questions_pass_in_en_de_es_across_all_4_protocols_via_llm_mock() {
 
     for locale in [LocaleCode::En, LocaleCode::De, LocaleCode::Es] {
         let mut history = AgentConversation::new();
-        for (idx, (id, question, expected_tool)) in standard_10_questions(locale).iter().enumerate() {
+        for (idx, (id, question, expected_tool)) in standard_10_questions(locale).iter().enumerate()
+        {
             if *id != "Q9" {
                 history = AgentConversation::new();
             } else {
@@ -396,8 +502,7 @@ fn p0b_all_10_questions_pass_in_en_de_es_across_all_4_protocols_via_llm_mock() {
             assert!(
                 !metrics.reply.fell_back_offline,
                 "[{locale:?} {id} {protocol:?}] unexpectedly fell back offline: {:?}, reply: {}",
-                metrics.reply.fallback_reason,
-                metrics.reply.text
+                metrics.reply.fallback_reason, metrics.reply.text
             );
             assert!(
                 !metrics.reply.tool_calls.is_empty(),
@@ -439,7 +544,10 @@ fn p0b_all_10_questions_pass_in_en_de_es_across_all_4_protocols_via_llm_mock() {
         avg_in >= 500,
         "expected realistic multi-tool prompt token estimate, got avg_in={avg_in}"
     );
-    assert!(avg_out >= 20, "expected non-trivial output tokens, got avg_out={avg_out}");
+    assert!(
+        avg_out >= 20,
+        "expected non-trivial output tokens, got avg_out={avg_out}"
+    );
 }
 
 #[test]
@@ -463,8 +571,9 @@ fn p0b_all_10_questions_pass_fully_offline_in_en_de_es_without_hallucination() {
                 "[{locale:?} {id}] offline tool call failed: {:?}",
                 reply.tool_calls
             );
-            validate_grounding(&reply.text, &reply.tool_calls)
-                .unwrap_or_else(|issues| panic!("[{locale:?} {id}] offline grounding failed: {issues:?}"));
+            validate_grounding(&reply.text, &reply.tool_calls).unwrap_or_else(|issues| {
+                panic!("[{locale:?} {id}] offline grounding failed: {issues:?}")
+            });
             history.record_turn(ConversationTurn {
                 user_question: question.to_owned(),
                 assistant_reply: reply.text,

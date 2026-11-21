@@ -281,9 +281,30 @@ fn copilot_demo_localizes_assessment_actions_and_risk_levels() {
     let server = LlmMockServer::spawn(demo).expect("spawn demo mock");
 
     for (action, risk, german_action, german_risk, spanish_action, spanish_risk) in [
-        ("go", "low", "Arbeit kann beginnen", "niedrig", "Se puede trabajar", "bajo"),
-        ("delay", "caution", "Verschieben", "Vorsicht", "Aplazar", "precaución"),
-        ("no_go", "high", "Keine Freigabe", "hoch", "No autorizado", "alto"),
+        (
+            "go",
+            "low",
+            "Arbeit kann beginnen",
+            "niedrig",
+            "Se puede trabajar",
+            "bajo",
+        ),
+        (
+            "delay",
+            "caution",
+            "Verschieben",
+            "Vorsicht",
+            "Aplazar",
+            "precaución",
+        ),
+        (
+            "no_go",
+            "high",
+            "Keine Freigabe",
+            "hoch",
+            "No autorizado",
+            "alto",
+        ),
     ] {
         let result = json!({
             "action": action,

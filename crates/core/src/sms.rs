@@ -1,5 +1,7 @@
 use crate::alerts::{hazard_severity_rank, merge_alerts_by_timestamp};
-use crate::model::{Action, AlertSeverity, AssessmentReport, MetricKind, RiskLevel, ScheduledAlert};
+use crate::model::{
+    Action, AlertSeverity, AssessmentReport, MetricKind, RiskLevel, ScheduledAlert,
+};
 
 pub const SMS_MAX_CHARS: usize = 160;
 

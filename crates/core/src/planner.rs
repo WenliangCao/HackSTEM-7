@@ -242,11 +242,9 @@ fn qualifying_windows(
             .filter(|hour| hour.local_time.date() == *date)
             .map(|hour| evaluate_hour(hour, task))
             .collect();
-        for window in crate::evaluator::find_windows_within(
-            &evaluated,
-            required_hours,
-            working_hours,
-        ) {
+        for window in
+            crate::evaluator::find_windows_within(&evaluated, required_hours, working_hours)
+        {
             windows.push((*date, window));
         }
     }

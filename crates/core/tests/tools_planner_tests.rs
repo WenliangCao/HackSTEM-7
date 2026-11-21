@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
-use hackstem_core::config::{load_embedded_tasks_config, TasksConfig};
+use hackstem_core::EvalOptions;
+use hackstem_core::config::{TasksConfig, load_embedded_tasks_config};
 use hackstem_core::model::{
     ExtraThresholdBound, ForecastSeries, HourlyWeather, LocaleCode, MetricKind, Priority, Role,
     Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound, ThresholdDirection, WorkingHours,
 };
-use hackstem_core::planner::{plan_week, ScheduledTaskSlot};
-use hackstem_core::tools::{execute_tool, tool_descriptors, ToolContext};
-use hackstem_core::EvalOptions;
-use serde_json::{json, Value};
+use hackstem_core::planner::{ScheduledTaskSlot, plan_week};
+use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
+use serde_json::{Value, json};
 
 fn date() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 12, 3).expect("fixed test date")
@@ -61,7 +61,11 @@ fn forecast(site: Site, days: usize, start_hour: u32) -> ForecastSeries {
     ForecastSeries {
         site,
         source: "test".into(),
-        fetched_at_epoch_ms: date().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis(),
+        fetched_at_epoch_ms: date()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis(),
         hours,
     }
 }
@@ -83,7 +87,13 @@ fn simple_task(id: &str, priority: Priority, duration: usize) -> TaskSpec {
 }
 
 fn options() -> EvalOptions {
-    EvalOptions::new(date().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis())
+    EvalOptions::new(
+        date()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis(),
+    )
 }
 
 fn test_context<'a>(
@@ -120,7 +130,10 @@ fn task_config() -> TasksConfig {
             label: Some("Ice index".into()),
         },
     );
-    custom.rationales.insert("wind_speed_ms".into(), "Organizer rationale: keep the site below the wind cap.".into());
+    custom.rationales.insert(
+        "wind_speed_ms".into(),
+        "Organizer rationale: keep the site below the wind cap.".into(),
+    );
     config.tasks.push(custom);
     config
 }
@@ -166,10 +179,23 @@ fn planner_uses_crew_count_for_parallel_or_sequential_slots() {
     let one_crew = plan_week(&forecast, &tasks, 1, date(), 1, options());
     let two_crews = plan_week(&forecast, &tasks, 2, date(), 1, options());
     assert_eq!(one_crew.scheduled.len(), 2);
-    assert_ne!(slot_start(&one_crew.scheduled[0]), slot_start(&one_crew.scheduled[1]));
+    assert_ne!(
+        slot_start(&one_crew.scheduled[0]),
+        slot_start(&one_crew.scheduled[1])
+    );
     assert_eq!(two_crews.scheduled.len(), 2);
-    assert_eq!(slot_start(&two_crews.scheduled[0]), slot_start(&two_crews.scheduled[1]));
-    assert_eq!(two_crews.scheduled.iter().map(|slot| slot.crew_index).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(
+        slot_start(&two_crews.scheduled[0]),
+        slot_start(&two_crews.scheduled[1])
+    );
+    assert_eq!(
+        two_crews
+            .scheduled
+            .iter()
+            .map(|slot| slot.crew_index)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
 }
 
 #[test]
@@ -185,8 +211,16 @@ fn planner_explains_weather_blocks_and_crew_capacity_blocks() {
         options(),
     );
     assert_eq!(weather_block.unscheduled.len(), 1);
-    assert!(weather_block.unscheduled[0].reason.contains("blocking hazards"));
-    assert!(weather_block.unscheduled[0].blocking_hazards.contains(&MetricKind::WindSpeedMs));
+    assert!(
+        weather_block.unscheduled[0]
+            .reason
+            .contains("blocking hazards")
+    );
+    assert!(
+        weather_block.unscheduled[0]
+            .blocking_hazards
+            .contains(&MetricKind::WindSpeedMs)
+    );
 
     let safe = forecast(site("hardegsen", "Hardegsen"), 1, 6);
     let mut capacity_task_one = simple_task("priority_one", Priority::Critical, 4);
@@ -242,36 +276,71 @@ fn all_tools_cover_assessment_windows_plan_and_site_comparison() {
         ("north_sea".into(), north_sea),
         ("zaragoza".into(), zaragoza),
     ]);
-    let ctx = test_context(&sites, &forecasts, &tasks, Role::SiteManager, LocaleCode::En);
+    let ctx = test_context(
+        &sites,
+        &forecasts,
+        &tasks,
+        Role::SiteManager,
+        LocaleCode::En,
+    );
 
-    let go = execute_tool("assess_task", &json!({"date":date().to_string(), "start":6, "end":9}), &ctx);
+    let go = execute_tool(
+        "assess_task",
+        &json!({"date":date().to_string(), "start":6, "end":9}),
+        &ctx,
+    );
     assert!(go.ok);
     assert_eq!(go.verdict, Some(hackstem_core::Action::Go));
-    let delay = execute_tool("assess_task", &json!({"date":date().to_string(), "start":"08:00", "end":"16:00"}), &ctx);
+    let delay = execute_tool(
+        "assess_task",
+        &json!({"date":date().to_string(), "start":"08:00", "end":"16:00"}),
+        &ctx,
+    );
     assert!(delay.ok);
     assert_eq!(delay.verdict, Some(hackstem_core::Action::Delay));
     assert_eq!(delay.data["planned_start"], "2026-12-03T08:00:00");
-    let no_go = execute_tool("assess_task", &json!({"site":"north_sea", "date":date().to_string(), "start":8, "end":16}), &ctx);
+    let no_go = execute_tool(
+        "assess_task",
+        &json!({"site":"north_sea", "date":date().to_string(), "start":8, "end":16}),
+        &ctx,
+    );
     assert_eq!(no_go.verdict, Some(hackstem_core::Action::NoGo));
 
-    let windows = execute_tool("find_windows", &json!({"task":"blade_delamination_repair", "days":7}), &ctx);
+    let windows = execute_tool(
+        "find_windows",
+        &json!({"task":"blade_delamination_repair", "days":7}),
+        &ctx,
+    );
     assert!(windows.ok);
     assert!(windows.data["window_count"].as_u64().unwrap() >= 7);
     assert!(windows.data["earliest_window"].is_object());
 
-    let week_plan = execute_tool("plan_week", &json!({"tasks":["blade_delamination_repair"], "crew_size":2, "days":3}), &ctx);
+    let week_plan = execute_tool(
+        "plan_week",
+        &json!({"tasks":["blade_delamination_repair"], "crew_size":2, "days":3}),
+        &ctx,
+    );
     assert!(week_plan.ok);
     assert_eq!(week_plan.data["crew_size"], 2);
     assert!(!week_plan.data["scheduled"].as_array().unwrap().is_empty());
 
-    let comparison = execute_tool("compare_sites", &json!({"task":"blade_delamination_repair"}), &ctx);
+    let comparison = execute_tool(
+        "compare_sites",
+        &json!({"task":"blade_delamination_repair"}),
+        &ctx,
+    );
     assert!(comparison.ok);
     assert_eq!(comparison.data["best_site"], "zaragoza");
     assert_eq!(comparison.data["sites"].as_array().unwrap().len(), 3);
 
     let invalid = execute_tool("not_a_tool", &json!({}), &ctx);
     assert!(!invalid.ok);
-    assert!(invalid.data["error"].as_str().unwrap().contains("unknown tool"));
+    assert!(
+        invalid.data["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown tool")
+    );
 }
 
 #[test]
@@ -282,17 +351,37 @@ fn assessment_supports_custom_tasks_data_gaps_and_hhmm() {
     for hour in &mut forecast.hours {
         hour.extra.insert("icing_idx".into(), 0.2);
     }
-    forecast.hours.iter_mut().find(|hour| hour.local_time.hour() == 8).unwrap().missing_fields.push("icing_idx".into());
+    forecast
+        .hours
+        .iter_mut()
+        .find(|hour| hour.local_time.hour() == 8)
+        .unwrap()
+        .missing_fields
+        .push("icing_idx".into());
     let sites = vec![forecast.site.clone()];
     let forecasts = BTreeMap::from([("hardegsen".into(), forecast)]);
-    let ctx = test_context(&sites, &forecasts, &tasks, Role::SiteManager, LocaleCode::En);
-    let output = execute_tool("assess_task", &json!({"task":custom.id.slug(), "start":"08:00", "end":"10:00"}), &ctx);
+    let ctx = test_context(
+        &sites,
+        &forecasts,
+        &tasks,
+        Role::SiteManager,
+        LocaleCode::En,
+    );
+    let output = execute_tool(
+        "assess_task",
+        &json!({"task":custom.id.slug(), "start":"08:00", "end":"10:00"}),
+        &ctx,
+    );
     assert!(output.ok);
     assert_eq!(output.data["task"], "custom_welding");
     assert_eq!(output.data["planned_end"], "2026-12-03T10:00:00");
     assert!(output.data["has_data_gaps"].as_bool().unwrap());
 
-    let invalid_time = execute_tool("assess_task", &json!({"start":"08:30", "end":"10:00"}), &ctx);
+    let invalid_time = execute_tool(
+        "assess_task",
+        &json!({"start":"08:30", "end":"10:00"}),
+        &ctx,
+    );
     assert!(!invalid_time.ok);
     tasks.tasks.clear();
 }
@@ -306,33 +395,81 @@ fn hourly_conditions_reports_standard_extra_thresholds_and_missing_fields() {
         hour.extra.insert("icing_idx".into(), 0.45);
         hour.extra.insert("wave_h".into(), 1.2);
     }
-    let missing_hour = forecast.hours.iter_mut().find(|hour| hour.local_time.hour() == 8).unwrap();
+    let missing_hour = forecast
+        .hours
+        .iter_mut()
+        .find(|hour| hour.local_time.hour() == 8)
+        .unwrap();
     missing_hour.missing_fields.push("wave_h".into());
     let forecasts = BTreeMap::from([("hardegsen".into(), forecast)]);
     let sites = vec![site];
-    let ctx = test_context(&sites, &forecasts, &tasks, Role::SiteManager, LocaleCode::En);
-    let output = execute_tool("hourly_conditions", &json!({"date":date().to_string(), "start_hour":8, "end_hour":9, "task":"custom_welding"}), &ctx);
+    let ctx = test_context(
+        &sites,
+        &forecasts,
+        &tasks,
+        Role::SiteManager,
+        LocaleCode::En,
+    );
+    let output = execute_tool(
+        "hourly_conditions",
+        &json!({"date":date().to_string(), "start_hour":8, "end_hour":9, "task":"custom_welding"}),
+        &ctx,
+    );
     assert!(output.ok);
     assert_eq!(output.data["metrics"].as_array().unwrap().len(), 11);
     assert_eq!(output.data["hours"][0]["values"]["wind_speed_ms"], 3.0);
     assert_eq!(output.data["hours"][0]["values"]["icing_idx"], 0.45);
     assert_eq!(output.data["hours"][0]["statuses"]["icing_idx"], "warn");
-    assert!(output.data["hours"][0]["missing"].as_array().unwrap().iter().any(|value| value == "wave_h"));
+    assert!(
+        output.data["hours"][0]["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "wave_h")
+    );
     assert_eq!(output.data["thresholds"]["icing_idx"]["unit"], "index");
-    assert!(output.data["hours"][0]["warn"].as_array().unwrap().iter().any(|value| value == "icing_idx"));
+    assert!(
+        output.data["hours"][0]["warn"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "icing_idx")
+    );
 }
 
 #[test]
 fn requirements_prefer_organizer_rationales_and_descriptors_are_dynamic() {
     let tasks = task_config();
-    let output = execute_tool("task_requirements", &json!({"task":"custom_welding"}), &test_context(&[], &BTreeMap::new(), &tasks, Role::SiteManager, LocaleCode::En));
+    let output = execute_tool(
+        "task_requirements",
+        &json!({"task":"custom_welding"}),
+        &test_context(
+            &[],
+            &BTreeMap::new(),
+            &tasks,
+            Role::SiteManager,
+            LocaleCode::En,
+        ),
+    );
     assert!(output.ok);
-    assert_eq!(output.data["rationales"]["wind_speed_ms"], "Organizer rationale: keep the site below the wind cap.");
-    assert!(output.data["rationales"]["icing_idx"].as_str().unwrap().contains("configured maximum threshold"));
+    assert_eq!(
+        output.data["rationales"]["wind_speed_ms"],
+        "Organizer rationale: keep the site below the wind cap."
+    );
+    assert!(
+        output.data["rationales"]["icing_idx"]
+            .as_str()
+            .unwrap()
+            .contains("configured maximum threshold")
+    );
     let sites = vec![site("hardegsen", "Hardegsen")];
     let descriptors = tool_descriptors(&tasks, &sites, &["icing_idx".into(), "wave_h".into()]);
     assert_eq!(descriptors.len(), 7);
-    assert!(descriptors.iter().all(|descriptor| descriptor.parameters_schema["type"] == "object"));
+    assert!(
+        descriptors
+            .iter()
+            .all(|descriptor| descriptor.parameters_schema["type"] == "object")
+    );
     let descriptor_json = serde_json::to_string(&descriptors).unwrap();
     assert!(descriptor_json.contains("custom_welding"));
     assert!(descriptor_json.contains("hardegsen"));
@@ -343,22 +480,37 @@ fn requirements_prefer_organizer_rationales_and_descriptors_are_dynamic() {
 #[test]
 fn safety_guidance_covers_critical_topics_and_always_localizes_disclaimer() {
     for (locale, disclaimer) in [
-        ("en", "Always follow on-site procedures, permit-to-work rules, and supervisor instructions."),
-        ("de", "Es gelten stets die örtlichen Arbeits- und Sicherheitsvorschriften sowie Weisungen der Standortleitung."),
-        ("es", "Siga siempre los procedimientos del emplazamiento, los permisos de trabajo y las instrucciones del responsable."),
+        (
+            "en",
+            "Always follow on-site procedures, permit-to-work rules, and supervisor instructions.",
+        ),
+        (
+            "de",
+            "Es gelten stets die örtlichen Arbeits- und Sicherheitsvorschriften sowie Weisungen der Standortleitung.",
+        ),
+        (
+            "es",
+            "Siga siempre los procedimientos del emplazamiento, los permisos de trabajo y las instrucciones del responsable.",
+        ),
     ] {
-        for (hazard, phrase) in [
-            ("lightning", "30"),
-            ("wind", "rope"),
-            ("icing", "ice"),
-        ] {
+        for (hazard, phrase) in [("lightning", "30"), ("wind", "rope"), ("icing", "ice")] {
             let tasks = task_config();
             let forecasts = BTreeMap::new();
             let ctx = test_context(&[], &forecasts, &tasks, Role::SiteManager, LocaleCode::En);
-            let output = execute_tool("safety_guidance", &json!({"hazard":hazard, "locale":locale}), &ctx);
+            let output = execute_tool(
+                "safety_guidance",
+                &json!({"hazard":hazard, "locale":locale}),
+                &ctx,
+            );
             assert!(output.ok);
             assert_eq!(output.data["disclaimer"], disclaimer);
-            let rules = output.data["rules"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+            let rules = output.data["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
             if locale == "en" {
                 assert!(rules.to_lowercase().contains(&phrase.to_lowercase()));
             }

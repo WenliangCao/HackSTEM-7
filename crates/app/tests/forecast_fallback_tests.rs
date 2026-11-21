@@ -574,10 +574,7 @@ fn any_http_response_in_a_failed_batch_rules_out_network_unavailable() -> Result
     for provider in ["my_weather_energy", "open_meteo"] {
         for cached in [true, false] {
             for (optional, reason) in [
-                (
-                    open_meteo_success(),
-                    "Forecast service unreachable",
-                ),
+                (open_meteo_success(), "Forecast service unreachable"),
                 (
                     response(503, json!({})),
                     "Forecast update failed (HTTP 503)",

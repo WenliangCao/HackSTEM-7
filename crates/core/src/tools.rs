@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 
 use crate::config::TasksConfig;
 use crate::evaluator::{
-    effective_working_hours, evaluate, evaluate_hour, find_windows_within,
-    post_window_hazards, window_factor_readings,
+    effective_working_hours, evaluate, evaluate_hour, find_windows_within, post_window_hazards,
+    window_factor_readings,
 };
 use crate::model::{
     Action, AssessmentReport, EvalOptions, ExtraThresholdBound, ForecastSeries, HourlyWeather,
-    LocaleCode, MetricKind, MetricStatus, PlannedPeriod, RiskLevel, Role,
-    Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound, ThresholdDirection, TimeWindow,
+    LocaleCode, MetricKind, MetricStatus, PlannedPeriod, RiskLevel, Role, Site, TaskId, TaskSpec,
+    TaskThresholds, ThresholdBound, ThresholdDirection, TimeWindow,
 };
 use crate::planner::{configured_manager_tasks, plan_week};
 use crate::tool_types::{ToolExecutionOutput, ToolSpecDescriptor};
@@ -76,12 +76,8 @@ pub fn tool_descriptors(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let task_field = || {
-        json!({"type":"string", "description":format!("Configured task slug; available: {}", task_ids.join(", ")), "enum":task_ids})
-    };
-    let site_field = || {
-        json!({"type":"string", "description":format!("Site ID; available: {}", site_ids.join(", ")), "enum":site_ids})
-    };
+    let task_field = || json!({"type":"string", "description":format!("Configured task slug; available: {}", task_ids.join(", ")), "enum":task_ids});
+    let site_field = || json!({"type":"string", "description":format!("Site ID; available: {}", site_ids.join(", ")), "enum":site_ids});
     let metrics_field = || {
         let mut names: Vec<String> = STANDARD_METRICS
             .iter()
@@ -92,9 +88,7 @@ pub fn tool_descriptors(
         names.dedup();
         json!({"type":"array", "items":{"type":"string", "enum":names}, "description":format!("Metric names, including configured extra variables: {}", extras.join(", "))})
     };
-    let object = |properties: Value, required: &[&str]| {
-        json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false})
-    };
+    let object = |properties: Value, required: &[&str]| json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false});
     let task_site = |with_date: bool| {
         let mut fields = serde_json::Map::new();
         fields.insert("task".into(), task_field());
@@ -189,7 +183,8 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
                 .and_then(|next| next.and_hms_opt(0, 0, 0))
                 .ok_or("end date is out of range")?
         } else {
-            date.and_hms_opt(end, 0, 0).ok_or("end hour is out of range")?
+            date.and_hms_opt(end, 0, 0)
+                .ok_or("end hour is out of range")?
         },
     };
     let report = evaluate(forecast, ctx.role, task, planned, ctx.eval_options);
@@ -213,9 +208,18 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
         "blocking_readings": blocking,
     });
     let (title_en, title_de, title_es) = assessment_titles(task, date, start, end);
-    let summary_en = format!("{}: {:?} ({:?}).", task.name, report.action, report.risk_level);
-    let summary_de = format!("{}: {:?} (Risiko: {:?}).", task.name, report.action, report.risk_level);
-    let summary_es = format!("{}: {:?} (riesgo: {:?}).", task.name, report.action, report.risk_level);
+    let summary_en = format!(
+        "{}: {:?} ({:?}).",
+        task.name, report.action, report.risk_level
+    );
+    let summary_de = format!(
+        "{}: {:?} (Risiko: {:?}).",
+        task.name, report.action, report.risk_level
+    );
+    let summary_es = format!(
+        "{}: {:?} (riesgo: {:?}).",
+        task.name, report.action, report.risk_level
+    );
     Ok(success(
         "assess_task",
         LocalizedText {
@@ -251,9 +255,13 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         windows.extend(find_windows_within(&evaluated, required, working_hours));
     }
     windows.sort_by_key(|window| (window.start, window.has_warn));
-    let best = windows
-        .iter()
-        .min_by_key(|window| (window.has_warn, std::cmp::Reverse(window.hours), window.start));
+    let best = windows.iter().min_by_key(|window| {
+        (
+            window.has_warn,
+            std::cmp::Reverse(window.hours),
+            window.start,
+        )
+    });
     let earliest = windows.iter().min_by_key(|window| window.start);
     let data = json!({
         "task": task.id.slug(), "site": site_id, "from_date": from_date, "days": days,
@@ -268,7 +276,11 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
             titles: [
                 format!("Found {} windows for {}", windows.len(), task.name),
                 format!("{} Zeitfenster für {} gefunden", windows.len(), task.name),
-                format!("Se encontraron {} ventanas para {}", windows.len(), task.name),
+                format!(
+                    "Se encontraron {} ventanas para {}",
+                    windows.len(),
+                    task.name
+                ),
             ],
             summaries: [
                 format!("{} qualifying window(s).", windows.len()),
@@ -276,7 +288,11 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
                 format!("{} ventana(s) válida(s).", windows.len()),
             ],
         },
-        Some(if windows.is_empty() { Action::NoGo } else { Action::Go }),
+        Some(if windows.is_empty() {
+            Action::NoGo
+        } else {
+            Action::Go
+        }),
         data,
     ))
 }
@@ -290,7 +306,9 @@ fn plan_week_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOu
             .ok_or("tasks must be an array of task slugs")?;
         let mut selected = Vec::with_capacity(values.len());
         for value in values {
-            let slug = value.as_str().ok_or("each tasks[] item must be a task slug")?;
+            let slug = value
+                .as_str()
+                .ok_or("each tasks[] item must be a task slug")?;
             selected.push(
                 ctx.tasks
                     .find_by_slug(slug)
@@ -329,11 +347,27 @@ fn plan_week_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOu
     Ok(success(
         "plan_week",
         LocalizedText {
-            titles: ["Weekly crew plan".into(), "Wöchentlicher Einsatzplan".into(), "Plan semanal de equipo".into()],
+            titles: [
+                "Weekly crew plan".into(),
+                "Wöchentlicher Einsatzplan".into(),
+                "Plan semanal de equipo".into(),
+            ],
             summaries: [
-                format!("Scheduled {} task(s); {} unscheduled.", plan.scheduled.len(), plan.unscheduled.len()),
-                format!("{} Aufgabe(n) eingeplant; {} nicht eingeplant.", plan.scheduled.len(), plan.unscheduled.len()),
-                format!("{} tarea(s) programada(s); {} sin programar.", plan.scheduled.len(), plan.unscheduled.len()),
+                format!(
+                    "Scheduled {} task(s); {} unscheduled.",
+                    plan.scheduled.len(),
+                    plan.unscheduled.len()
+                ),
+                format!(
+                    "{} Aufgabe(n) eingeplant; {} nicht eingeplant.",
+                    plan.scheduled.len(),
+                    plan.unscheduled.len()
+                ),
+                format!(
+                    "{} tarea(s) programada(s); {} sin programar.",
+                    plan.scheduled.len(),
+                    plan.unscheduled.len()
+                ),
             ],
         },
         Some(verdict),
@@ -366,7 +400,12 @@ fn compare_sites(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOut
                     .recommended_window
                     .as_ref()
                     .map_or(0, |window| window.hours)
-                    .cmp(&left.recommended_window.as_ref().map_or(0, |window| window.hours))
+                    .cmp(
+                        &left
+                            .recommended_window
+                            .as_ref()
+                            .map_or(0, |window| window.hours),
+                    )
             })
             .then_with(|| max_wind(left).total_cmp(&max_wind(right)))
             .then_with(|| left_site.id.cmp(&right_site.id))
@@ -385,15 +424,29 @@ fn compare_sites(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOut
             })
         })
         .collect();
-    let data = json!({"task":task.id.slug(), "date":date, "best_site":best_site, "sites":sites_json});
+    let data =
+        json!({"task":task.id.slug(), "date":date, "best_site":best_site, "sites":sites_json});
     Ok(success(
         "compare_sites",
         LocalizedText {
-            titles: ["Site comparison".into(), "Standortvergleich".into(), "Comparación de sitios".into()],
+            titles: [
+                "Site comparison".into(),
+                "Standortvergleich".into(),
+                "Comparación de sitios".into(),
+            ],
             summaries: [
-                best_site.map_or_else(|| "No site forecast available.".into(), |site| format!("Best available site: {site}.")),
-                best_site.map_or_else(|| "Keine Standortprognose verfügbar.".into(), |site| format!("Bester verfügbarer Standort: {site}.")),
-                best_site.map_or_else(|| "No hay pronósticos de sitios disponibles.".into(), |site| format!("Mejor sitio disponible: {site}.")),
+                best_site.map_or_else(
+                    || "No site forecast available.".into(),
+                    |site| format!("Best available site: {site}."),
+                ),
+                best_site.map_or_else(
+                    || "Keine Standortprognose verfügbar.".into(),
+                    |site| format!("Bester verfügbarer Standort: {site}."),
+                ),
+                best_site.map_or_else(
+                    || "No hay pronósticos de sitios disponibles.".into(),
+                    |site| format!("Mejor sitio disponible: {site}."),
+                ),
             ],
         },
         best_action,
@@ -427,11 +480,19 @@ fn hourly_conditions(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         .map(|name| (name.clone(), threshold_json(name, &task.thresholds)))
         .collect::<serde_json::Map<_, _>>();
     let data = json!({"site":site_id, "date":date, "task":task.id.slug(), "metrics":metric_names, "hours":hours, "thresholds":thresholds});
-    let count = forecast.hours.iter().filter(|hour| hour.local_time.date() == date).count();
+    let count = forecast
+        .hours
+        .iter()
+        .filter(|hour| hour.local_time.date() == date)
+        .count();
     Ok(success(
         "hourly_conditions",
         LocalizedText {
-            titles: [format!("Hourly conditions · {}", forecast.site.name), format!("Stündliche Bedingungen · {}", forecast.site.name), format!("Condiciones por hora · {}", forecast.site.name)],
+            titles: [
+                format!("Hourly conditions · {}", forecast.site.name),
+                format!("Stündliche Bedingungen · {}", forecast.site.name),
+                format!("Condiciones por hora · {}", forecast.site.name),
+            ],
             summaries: [
                 format!("{count} hourly record(s) for {date}."),
                 format!("{count} Stundenwerte für {date}."),
@@ -459,7 +520,11 @@ fn task_requirements(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
     Ok(success(
         "task_requirements",
         LocalizedText {
-            titles: [format!("Requirements · {}", task.name), format!("Anforderungen · {}", task.name), format!("Requisitos · {}", task.name)],
+            titles: [
+                format!("Requirements · {}", task.name),
+                format!("Anforderungen · {}", task.name),
+                format!("Requisitos · {}", task.name),
+            ],
             summaries: [
                 format!("{count} configured hazard threshold(s)."),
                 format!("{count} konfigurierte Gefahren-Schwellenwerte."),
@@ -493,17 +558,30 @@ fn safety_guidance(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionO
     })
 }
 
-fn task_arg<'data>(args: &Value, ctx: &ToolContext<'data>, required: bool) -> Result<&'data TaskSpec, String> {
+fn task_arg<'data>(
+    args: &Value,
+    ctx: &ToolContext<'data>,
+    required: bool,
+) -> Result<&'data TaskSpec, String> {
     let slug = string_arg(args, "task")?.map(str::to_owned);
     let task_id = match slug {
-        Some(slug) => ctx.tasks.find_by_slug(&slug).ok_or_else(|| format!("unknown task: {slug}"))?,
+        Some(slug) => ctx
+            .tasks
+            .find_by_slug(&slug)
+            .ok_or_else(|| format!("unknown task: {slug}"))?,
         None if required => return Err("missing required argument: task".into()),
-        None => ctx.tasks.find(ctx.default_task_id).ok_or_else(|| format!("unknown default task: {}", ctx.default_task_id.slug()))?,
+        None => ctx
+            .tasks
+            .find(ctx.default_task_id)
+            .ok_or_else(|| format!("unknown default task: {}", ctx.default_task_id.slug()))?,
     };
     Ok(task_id)
 }
 
-fn forecast_arg<'data>(ctx: &ToolContext<'data>, site_id: &str) -> Result<&'data ForecastSeries, String> {
+fn forecast_arg<'data>(
+    ctx: &ToolContext<'data>,
+    site_id: &str,
+) -> Result<&'data ForecastSeries, String> {
     ctx.forecasts
         .get(site_id)
         .ok_or_else(|| format!("no forecast available for site {site_id}"))
@@ -613,8 +691,16 @@ fn failure(name: &str, error: String, locale: LocaleCode) -> ToolExecutionOutput
         title_de: "Werkzeugfehler".into(),
         title_es: "Error de herramienta".into(),
         summary_en: format!("Tool error: {error}"),
-        summary_de: if locale == LocaleCode::De { summary.clone() } else { format!("Werkzeugfehler: {error}") },
-        summary_es: if locale == LocaleCode::Es { summary } else { format!("Error de herramienta: {error}") },
+        summary_de: if locale == LocaleCode::De {
+            summary.clone()
+        } else {
+            format!("Werkzeugfehler: {error}")
+        },
+        summary_es: if locale == LocaleCode::Es {
+            summary
+        } else {
+            format!("Error de herramienta: {error}")
+        },
         verdict: None,
         data: json!({"error":error}),
     }
@@ -627,13 +713,30 @@ fn window_json(window: &TimeWindow) -> Value {
     })
 }
 
-fn assessment_titles(task: &TaskSpec, date: NaiveDate, start: u32, end: u32) -> (String, String, String) {
+fn assessment_titles(
+    task: &TaskSpec,
+    date: NaiveDate,
+    start: u32,
+    end: u32,
+) -> (String, String, String) {
     let day_en = date.format("%a");
     let day_de = match date.weekday().num_days_from_monday() {
-        0 => "Mo", 1 => "Di", 2 => "Mi", 3 => "Do", 4 => "Fr", 5 => "Sa", _ => "So",
+        0 => "Mo",
+        1 => "Di",
+        2 => "Mi",
+        3 => "Do",
+        4 => "Fr",
+        5 => "Sa",
+        _ => "So",
     };
     let day_es = match date.weekday().num_days_from_monday() {
-        0 => "lun", 1 => "mar", 2 => "mié", 3 => "jue", 4 => "vie", 5 => "sáb", _ => "dom",
+        0 => "lun",
+        1 => "mar",
+        2 => "mié",
+        3 => "jue",
+        4 => "vie",
+        5 => "sáb",
+        _ => "dom",
     };
     let (de_task, es_task) = match task.id {
         TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
@@ -649,7 +752,13 @@ fn assessment_titles(task: &TaskSpec, date: NaiveDate, start: u32, end: u32) -> 
 
 fn compare_rank(report: &AssessmentReport) -> (u8, u8) {
     match report.action {
-        Action::Go => (0, match report.risk_level { RiskLevel::Low => 0, _ => 1 }),
+        Action::Go => (
+            0,
+            match report.risk_level {
+                RiskLevel::Low => 0,
+                _ => 1,
+            },
+        ),
         Action::Delay => (1, 0),
         Action::NoGo => (2, 0),
     }
@@ -660,17 +769,30 @@ fn max_wind(report: &AssessmentReport) -> f64 {
         .hourly
         .iter()
         .flat_map(|hour| hour.checks.iter())
-        .filter(|check| matches!(check.metric, MetricKind::WindSpeedMs | MetricKind::WindGustMs))
+        .filter(|check| {
+            matches!(
+                check.metric,
+                MetricKind::WindSpeedMs | MetricKind::WindGustMs
+            )
+        })
         .map(|check| check.actual)
         .fold(0.0_f64, f64::max)
 }
 
-fn requested_metrics(args: &Value, forecast: &ForecastSeries, task: &TaskSpec) -> Result<Vec<String>, String> {
+fn requested_metrics(
+    args: &Value,
+    forecast: &ForecastSeries,
+    task: &TaskSpec,
+) -> Result<Vec<String>, String> {
     if let Some(raw) = args.get("metrics") {
-        let values = raw.as_array().ok_or("metrics must be an array of metric names")?;
+        let values = raw
+            .as_array()
+            .ok_or("metrics must be an array of metric names")?;
         let mut names = Vec::with_capacity(values.len());
         for value in values {
-            let name = value.as_str().ok_or("each metrics[] item must be a string")?;
+            let name = value
+                .as_str()
+                .ok_or("each metrics[] item must be a string")?;
             if !names.iter().any(|existing| existing == name) {
                 names.push(name.to_owned());
             }
@@ -699,7 +821,10 @@ fn hour_json(hour: &HourlyWeather, task: &TaskSpec, metrics: &[String]) -> Value
     let mut missing = Vec::new();
     for name in metrics {
         let actual = metric_value(name, hour);
-        let is_missing = hour.missing_fields.iter().any(|field| field == "all" || field == name);
+        let is_missing = hour
+            .missing_fields
+            .iter()
+            .any(|field| field == "all" || field == name);
         if is_missing || actual.is_none() {
             values.insert(name.clone(), Value::Null);
             statuses.insert(name.clone(), json!("missing"));
@@ -755,7 +880,9 @@ fn threshold_for<'a>(name: &str, thresholds: &'a TaskThresholds) -> Option<Bound
     STANDARD_METRICS
         .iter()
         .find(|metric| name == metric.canonical_field())
-        .and_then(|metric| standard_bound(*metric, thresholds).map(|bound| BoundRef::Standard(*metric, bound)))
+        .and_then(|metric| {
+            standard_bound(*metric, thresholds).map(|bound| BoundRef::Standard(*metric, bound))
+        })
         .or_else(|| thresholds.extra.get(name).map(BoundRef::Extra))
 }
 
@@ -782,7 +909,13 @@ fn threshold_status(actual: f64, bound: BoundRef<'_>) -> MetricStatus {
             } else {
                 (actual >= bound.limit, actual >= warn)
             };
-            if exceeded { MetricStatus::Exceeded } else if warning { MetricStatus::Warn } else { MetricStatus::Ok }
+            if exceeded {
+                MetricStatus::Exceeded
+            } else if warning {
+                MetricStatus::Warn
+            } else {
+                MetricStatus::Ok
+            }
         }
         BoundRef::Extra(bound) => {
             let warn = bound.effective_warn();
@@ -790,15 +923,25 @@ fn threshold_status(actual: f64, bound: BoundRef<'_>) -> MetricStatus {
                 ThresholdDirection::Max => (actual >= bound.limit, actual >= warn),
                 ThresholdDirection::Min => (actual <= bound.limit, actual <= warn),
             };
-            if exceeded { MetricStatus::Exceeded } else if warning { MetricStatus::Warn } else { MetricStatus::Ok }
+            if exceeded {
+                MetricStatus::Exceeded
+            } else if warning {
+                MetricStatus::Warn
+            } else {
+                MetricStatus::Ok
+            }
         }
     }
 }
 
 fn threshold_json(name: &str, thresholds: &TaskThresholds) -> Value {
     match threshold_for(name, thresholds) {
-        Some(BoundRef::Standard(metric, bound)) => json!({"limit":bound.limit, "warn":bound.effective_warn(metric), "unit":metric.unit(), "direction":if metric.is_lower_bound(){"min"}else{"max"}}),
-        Some(BoundRef::Extra(bound)) => json!({"limit":bound.limit, "warn":bound.effective_warn(), "unit":bound.unit, "direction":bound.direction}),
+        Some(BoundRef::Standard(metric, bound)) => {
+            json!({"limit":bound.limit, "warn":bound.effective_warn(metric), "unit":metric.unit(), "direction":if metric.is_lower_bound(){"min"}else{"max"}})
+        }
+        Some(BoundRef::Extra(bound)) => {
+            json!({"limit":bound.limit, "warn":bound.effective_warn(), "unit":bound.unit, "direction":bound.direction})
+        }
         None => Value::Null,
     }
 }
@@ -807,7 +950,10 @@ fn default_rationales(task: &TaskSpec) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
     for metric in STANDARD_METRICS {
         if standard_bound(metric, &task.thresholds).is_some() {
-            result.insert(metric.canonical_field().to_owned(), rationale(metric).to_owned());
+            result.insert(
+                metric.canonical_field().to_owned(),
+                rationale(metric).to_owned(),
+            );
         }
     }
     for (name, bound) in &task.thresholds.extra {
@@ -818,15 +964,33 @@ fn default_rationales(task: &TaskSpec) -> BTreeMap<String, String> {
 
 fn rationale(metric: MetricKind) -> &'static str {
     match metric {
-        MetricKind::WindSpeedMs => "Strong sustained wind increases fall and handling risks during elevated work.",
-        MetricKind::WindGustMs => "Gusts can destabilize suspended loads, cranes, blades, and workers at height.",
-        MetricKind::LightningProbabilityPct => "Lightning can cause fatal electrocution on exposed, conductive towers and turbine structures.",
-        MetricKind::PrecipitationMmH => "Rain wets ladders and blades, increasing slip risk and exposing electrical equipment to moisture.",
-        MetricKind::TemperatureMinC => "Cold impairs dexterity and may prevent safe handling or resin curing.",
-        MetricKind::TemperatureMaxC => "High heat increases heat-stress risk and can affect materials and curing conditions.",
-        MetricKind::RelativeHumidityPct => "High humidity can prevent composite resin from curing to its required specification.",
-        MetricKind::VisibilityMinM => "Poor visibility makes turbine access, vehicle movement, and crane signaling less reliable.",
-        MetricKind::SnowfallCmH => "Snow degrades traction on access routes and elevated work surfaces.",
+        MetricKind::WindSpeedMs => {
+            "Strong sustained wind increases fall and handling risks during elevated work."
+        }
+        MetricKind::WindGustMs => {
+            "Gusts can destabilize suspended loads, cranes, blades, and workers at height."
+        }
+        MetricKind::LightningProbabilityPct => {
+            "Lightning can cause fatal electrocution on exposed, conductive towers and turbine structures."
+        }
+        MetricKind::PrecipitationMmH => {
+            "Rain wets ladders and blades, increasing slip risk and exposing electrical equipment to moisture."
+        }
+        MetricKind::TemperatureMinC => {
+            "Cold impairs dexterity and may prevent safe handling or resin curing."
+        }
+        MetricKind::TemperatureMaxC => {
+            "High heat increases heat-stress risk and can affect materials and curing conditions."
+        }
+        MetricKind::RelativeHumidityPct => {
+            "High humidity can prevent composite resin from curing to its required specification."
+        }
+        MetricKind::VisibilityMinM => {
+            "Poor visibility makes turbine access, vehicle movement, and crane signaling less reliable."
+        }
+        MetricKind::SnowfallCmH => {
+            "Snow degrades traction on access routes and elevated work surfaces."
+        }
     }
 }
 
@@ -835,17 +999,59 @@ fn rationale_count(task: &TaskSpec) -> usize {
 }
 
 #[derive(Clone, Copy)]
-enum HazardCategory { Lightning, Wind, Precipitation, Temperature, Icing, Visibility, General }
+enum HazardCategory {
+    Lightning,
+    Wind,
+    Precipitation,
+    Temperature,
+    Icing,
+    Visibility,
+    General,
+}
 
 fn hazard_category(hazard: &str) -> HazardCategory {
     let text = hazard.to_lowercase();
-    if ["lightning", "thunderstorm", "blitz", "rayos"].iter().any(|term| text.contains(term)) { HazardCategory::Lightning }
-    else if ["wind", "gust", "böen", "viento"].iter().any(|term| text.contains(term)) { HazardCategory::Wind }
-    else if ["precipitation", "rain", "humidity", "regen", "lluvia"].iter().any(|term| text.contains(term)) { HazardCategory::Precipitation }
-    else if ["temperature", "cold", "heat", "kälte", "hitze", "frío", "calor"].iter().any(|term| text.contains(term)) { HazardCategory::Temperature }
-    else if ["icing", "snow", "eis", "nieve"].iter().any(|term| text.contains(term)) { HazardCategory::Icing }
-    else if ["visibility", "fog", "sicht", "niebla"].iter().any(|term| text.contains(term)) { HazardCategory::Visibility }
-    else { HazardCategory::General }
+    if ["lightning", "thunderstorm", "blitz", "rayos"]
+        .iter()
+        .any(|term| text.contains(term))
+    {
+        HazardCategory::Lightning
+    } else if ["wind", "gust", "böen", "viento"]
+        .iter()
+        .any(|term| text.contains(term))
+    {
+        HazardCategory::Wind
+    } else if ["precipitation", "rain", "humidity", "regen", "lluvia"]
+        .iter()
+        .any(|term| text.contains(term))
+    {
+        HazardCategory::Precipitation
+    } else if [
+        "temperature",
+        "cold",
+        "heat",
+        "kälte",
+        "hitze",
+        "frío",
+        "calor",
+    ]
+    .iter()
+    .any(|term| text.contains(term))
+    {
+        HazardCategory::Temperature
+    } else if ["icing", "snow", "eis", "nieve"]
+        .iter()
+        .any(|term| text.contains(term))
+    {
+        HazardCategory::Icing
+    } else if ["visibility", "fog", "sicht", "niebla"]
+        .iter()
+        .any(|term| text.contains(term))
+    {
+        HazardCategory::Visibility
+    } else {
+        HazardCategory::General
+    }
 }
 
 fn guidance(category: HazardCategory, locale: LocaleCode) -> (Vec<String>, &'static str) {
@@ -873,9 +1079,15 @@ fn guidance(category: HazardCategory, locale: LocaleCode) -> (Vec<String>, &'sta
         (HazardCategory::General, LocaleCode::Es) => vec!["Identifique el peligro del emplazamiento, pause el trabajo expuesto si los controles no están claros e informe al responsable.".into()],
     };
     let disclaimer = match locale {
-        LocaleCode::En => "Always follow on-site procedures, permit-to-work rules, and supervisor instructions.",
-        LocaleCode::De => "Es gelten stets die örtlichen Arbeits- und Sicherheitsvorschriften sowie Weisungen der Standortleitung.",
-        LocaleCode::Es => "Siga siempre los procedimientos del emplazamiento, los permisos de trabajo y las instrucciones del responsable.",
+        LocaleCode::En => {
+            "Always follow on-site procedures, permit-to-work rules, and supervisor instructions."
+        }
+        LocaleCode::De => {
+            "Es gelten stets die örtlichen Arbeits- und Sicherheitsvorschriften sowie Weisungen der Standortleitung."
+        }
+        LocaleCode::Es => {
+            "Siga siempre los procedimientos del emplazamiento, los permisos de trabajo y las instrucciones del responsable."
+        }
     };
     (rules, disclaimer)
 }

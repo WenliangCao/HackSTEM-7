@@ -7,9 +7,7 @@ use hackstem_core::config::{
     decode_base64_flexible, load_embedded_providers_config, load_embedded_sites_config,
     load_embedded_tasks_config, parse_mwe_config, parse_tasks_config,
 };
-use hackstem_core::{
-    Action, EvalOptions, PlannedPeriod, Role, TaskId, evaluator,
-};
+use hackstem_core::{Action, EvalOptions, PlannedPeriod, Role, TaskId, evaluator};
 use hackstem_devtools::mwe_mock::{Fault, MockConfig, MockServerHandle, ResponseShape, TimeFormat};
 use hackstem_devtools::mwe_probe;
 use hackstem_devtools::thresholds_import;
@@ -28,7 +26,10 @@ fn hardegsen_spec() -> WeatherFetchSpec {
     }
 }
 
-fn post_provider_request(provider: &MyWeatherEnergyProvider, spec: &WeatherFetchSpec) -> HttpResponse {
+fn post_provider_request(
+    provider: &MyWeatherEnergyProvider,
+    spec: &WeatherFetchSpec,
+) -> HttpResponse {
     let requests = provider.build_requests(spec).expect("build MWE request");
     let req = &requests[0];
     let url = req.url.strip_prefix("http://").expect("http endpoint");
@@ -125,8 +126,7 @@ fn mwe_mock_all_shapes_match_fixture_evaluation_exactly() {
         let forecast = provider
             .parse_responses(&spec, &[response], baseline_forecast.fetched_at_epoch_ms)
             .unwrap_or_else(|e| panic!("shape {shape:?} failed: {e}"));
-        let report =
-            evaluator::evaluate(&forecast, Role::SiteTechnician, task, planned, eval_opts);
+        let report = evaluator::evaluate(&forecast, Role::SiteTechnician, task, planned, eval_opts);
         assert_eq!(report.action, baseline_report.action, "shape={shape:?}");
         assert_eq!(
             report.risk_level, baseline_report.risk_level,
@@ -198,7 +198,12 @@ fn mwe_mock_fault_injections_behave_safely_in_adapter_and_evaluator() {
         EvalOptions::new(1_796_281_200_000),
     );
     assert!(report.has_data_gaps);
-    assert!(report.hourly.iter().any(|h| !h.missing_data.is_empty() && !h.suitable));
+    assert!(
+        report
+            .hourly
+            .iter()
+            .any(|h| !h.missing_data.is_empty() && !h.suitable)
+    );
 }
 
 #[test]
@@ -247,8 +252,8 @@ fn day_of_rehearsal_1_surprise_nested_alt_units_and_custom_csv_thresholds() {
         .deeplink
         .strip_prefix("fieldsafety://config?mwe=")
         .expect("mwe deeplink prefix");
-    let mwe_toml = String::from_utf8(decode_base64_flexible(encoded_mwe).expect("b64"))
-        .expect("utf8 toml");
+    let mwe_toml =
+        String::from_utf8(decode_base64_flexible(encoded_mwe).expect("b64")).expect("utf8 toml");
     let mwe_cfg = parse_mwe_config(&mwe_toml).expect("parse probed MWE TOML");
     assert_eq!(mwe_cfg.units.wind, "km/h");
     assert_eq!(mwe_cfg.units.temperature, "K");
@@ -307,15 +312,8 @@ fn day_of_rehearsal_2_surprise_csv_3h_precip_missing_hour_and_json_thresholds() 
     .expect("spawn rehearsal 2 mock");
 
     let spec = hardegsen_spec();
-    let probe = mwe_probe::probe(
-        &server.endpoint(),
-        "",
-        "",
-        spec.site.lat,
-        spec.site.lon,
-        7,
-    )
-    .expect("mwe-probe rehearsal 2");
+    let probe = mwe_probe::probe(&server.endpoint(), "", "", spec.site.lat, spec.site.lon, 7)
+        .expect("mwe-probe rehearsal 2");
     assert_eq!(probe.shape, "csv");
     assert_eq!(probe.time_format, "iso_offset");
 

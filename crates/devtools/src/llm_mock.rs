@@ -961,8 +961,7 @@ fn summarize_tool_results(results: &[String], _question: &str, locale: &str) -> 
                 hour.get("verdict")
                     .and_then(Value::as_str)
                     .is_some_and(|verdict| !verdict.eq_ignore_ascii_case("go"))
-            })
-            {
+            }) {
                 let time = first_fail
                     .get("timestamp")
                     .and_then(Value::as_str)
