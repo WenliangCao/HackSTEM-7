@@ -43,6 +43,7 @@ Feature screens compose ONLY `src/ui/` controls + NSH layout primitives (`view`,
 | :--- | :--- | :--- | :--- |
 | All buttons & chips (`ui/controls.rs`) | Press / Hover | `transition_transform` + `duration(FAST_MS)` + `active(scale(0.97))`; `hover(opacity(0.92))` | Instant opacity feedback only, no scale |
 | Header site selector & settings gear (`top_bar.rs`) | Tap to open sheet; online ↔ offline dot & slim banner | `transition_colors` (`FAST_MS`); offline banner enters via `enter_fade_down` (`BASE_MS`) | Instant swap, no banner slide |
+| Header forecast source label (`top_bar.rs`) | Provider / fallback / cache / demo source changes | `dynamic` + `enter_fade_up` (`FAST_MS`, 8pt rise + fade) | Immediate label swap, no translation |
 | Site / Task / Settings sheets (`nsh_base::sheet`) | Open / Close | Native sheet presentation + backdrop scrim fade (`BASE_MS`) | Instant open/close |
 | Decision hero card (`decision.rs`) | Verdict GO / WAIT / NO-GO changes | Single-colour fill `transition_colors` (`BASE_MS`) + `enter_fade_up` on mount | Instant colour swap |
 | Decision "within limits" & "Explain this decision" rows | Expand / Collapse | Content enters via `enter_fade_up` (`FAST_MS`) | Instant toggle |

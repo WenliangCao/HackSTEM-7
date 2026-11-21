@@ -27,7 +27,8 @@ use hackstem_providers::weather::fixture::FixtureProvider;
 use hackstem_providers::weather::my_weather_energy::MyWeatherEnergyProvider;
 use hackstem_providers::weather::open_meteo::OpenMeteoProvider;
 use hackstem_providers::{
-    AiConfig, AiPrompt, AiProtocolKind, WeatherFetchSpec, WeatherProvider, protocol_for,
+    AiConfig, AiPrompt, AiProtocolKind, ProviderError, WeatherFetchSpec, WeatherProvider,
+    protocol_for,
 };
 use nsh_core::i18n::{Translations, set_locale};
 use nsh_core::notifications::Notification;
@@ -59,6 +60,26 @@ pub enum WeatherProviderKind {
     Fixture,
     OpenMeteo,
     MyWeatherEnergy,
+}
+
+/// The source of the forecast currently displayed, independent of the selected provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForecastSource {
+    Fixture,
+    OpenMeteo,
+    OpenMeteoFallback,
+    MyWeatherEnergy,
+    Cached,
+}
+
+impl ForecastSource {
+    fn retained(forecast: &ForecastSeries) -> Self {
+        if forecast.source == "fixture" {
+            Self::Fixture
+        } else {
+            Self::Cached
+        }
+    }
 }
 
 impl WeatherProviderKind {
@@ -193,6 +214,7 @@ pub struct AppStore {
     pub ai_config: Signal<AiConfig>,
     pub ai_test_status: Signal<SharedString>,
     pub forecast: Signal<ForecastSeries>,
+    pub forecast_source: Signal<ForecastSource>,
     pub cache_bytes: Signal<usize>,
     pub cache_status: Signal<CacheStatus>,
     pub report: Signal<AssessmentReport>,
@@ -283,8 +305,16 @@ impl AppStore {
         };
         let initial_ai = store::load_ai_config().unwrap_or(default_ai);
 
-        let initial_forecast = store::load_forecast(&initial_site.id)
-            .unwrap_or_else(|| load_fixture_forecast(&initial_site));
+        let (initial_forecast, initial_source) = match store::load_forecast(&initial_site.id) {
+            Some(cached) => {
+                let source = ForecastSource::retained(&cached);
+                (cached, source)
+            }
+            None => (
+                load_fixture_forecast(&initial_site),
+                ForecastSource::Fixture,
+            ),
+        };
         let initial_bytes = serde_json::to_string(&initial_forecast)
             .map(|s| s.len())
             .unwrap_or(0);
@@ -368,6 +398,7 @@ impl AppStore {
             ai_config: signal(initial_ai),
             ai_test_status: signal(SharedString::from("")),
             forecast: signal(initial_forecast),
+            forecast_source: signal(initial_source),
             cache_bytes: signal(initial_bytes),
             cache_status: signal(initial_cache),
             report: signal(initial_report),
@@ -549,10 +580,11 @@ impl AppStore {
         self.selected_hour_index.set(None);
         let site = self.current_site_untracked();
         if let Some(cached) = store::load_forecast(&site.id) {
-            self.apply_forecast(cached, false);
+            let source = ForecastSource::retained(&cached);
+            self.apply_forecast(cached, source, false);
         } else {
             let fallback = load_fixture_forecast(&site);
-            self.apply_forecast(fallback, false);
+            self.apply_forecast(fallback, ForecastSource::Fixture, false);
         }
         if !self.offline_mode.get_untracked()
             && self.weather_provider.get_untracked() != WeatherProviderKind::Fixture
@@ -648,6 +680,14 @@ impl AppStore {
     }
 
     pub fn toggle_offline(&self, offline: bool) {
+        if offline {
+            if let Some(previous) = self.running_fetch.replace(None) {
+                previous.cancel();
+            }
+            self.loading_forecast.set(false);
+            self.forecast_source
+                .set(self.forecast.with_untracked(ForecastSource::retained));
+        }
         self.offline_mode.set(offline);
         store::save_offline_mode(offline);
         self.status_notice.set(None);
@@ -824,7 +864,21 @@ impl AppStore {
         self.running_alert_polish.replace(Some(task));
     }
 
-    fn apply_forecast(&self, forecast: ForecastSeries, persist: bool) {
+    pub fn using_cached_forecast(&self) -> bool {
+        self.forecast_source.get() == ForecastSource::Cached
+    }
+
+    pub fn forecast_source_label(&self) -> String {
+        match self.forecast_source.get() {
+            ForecastSource::Fixture => t!("header_source_fixture"),
+            ForecastSource::OpenMeteo => "Open-Meteo".into(),
+            ForecastSource::OpenMeteoFallback => t!("header_source_open_meteo_fallback"),
+            ForecastSource::MyWeatherEnergy => "MyWeather&Energy".into(),
+            ForecastSource::Cached => t!("header_source_cache"),
+        }
+    }
+
+    fn apply_forecast(&self, forecast: ForecastSeries, source: ForecastSource, persist: bool) {
         let bytes = if persist {
             store::save_forecast(&forecast.site.id, &forecast).unwrap_or_else(|_| {
                 serde_json::to_string(&forecast)
@@ -838,6 +892,7 @@ impl AppStore {
         };
         batch(|| {
             self.forecast.set(forecast);
+            self.forecast_source.set(source);
             self.cache_bytes.set(bytes);
         });
         self.recompute();
@@ -845,10 +900,22 @@ impl AppStore {
 
     pub fn refresh_forecast(&self) {
         let store = *self;
+        if let Some(prev) = store.running_fetch.replace(None) {
+            prev.cancel();
+        }
+        store.loading_forecast.set(false);
         if store.offline_mode.get_untracked() {
-            store.status_notice.set(Some(
-                "Offline mode: showing cached forecast (no network call)".into(),
-            ));
+            let source = store.forecast.with_untracked(ForecastSource::retained);
+            batch(|| {
+                store.forecast_source.set(source);
+                store
+                    .status_notice
+                    .set(Some(if source == ForecastSource::Fixture {
+                        t!("header_offline_demo").into()
+                    } else {
+                        t!("header_offline_cache").into()
+                    }));
+            });
             store.recompute();
             return;
         }
@@ -870,73 +937,24 @@ impl AppStore {
             let fixture = FixtureProvider;
             if let Ok(series) = fixture.parse_responses(&spec, &[], 0) {
                 store.status_notice.set(None);
-                store.apply_forecast(series, true);
+                store.apply_forecast(series, ForecastSource::Fixture, true);
             }
             return;
         }
 
-        if let Some(prev) = store.running_fetch.replace(None) {
-            prev.cancel();
-        }
         let mut providers_cfg = store.providers_config.with(|c| c.clone());
         providers_cfg.my_weather_energy = store.mwe_config.get_untracked();
         store.loading_forecast.set(true);
         store.status_notice.set(None);
 
         let task = spawn(async move {
-            let result: Result<ForecastSeries, String> = match kind {
-                WeatherProviderKind::OpenMeteo => {
-                    let provider = OpenMeteoProvider::new(providers_cfg.open_meteo);
-                    match provider.build_requests(&spec) {
-                        Ok(reqs) => {
-                            let raw = net::execute_batch(reqs).await;
-                            let mut responses = Vec::new();
-                            let mut first_err = None;
-                            for (idx, item) in raw.into_iter().enumerate() {
-                                match item {
-                                    Ok(resp) => responses.push(resp),
-                                    Err(err) if idx == 0 => {
-                                        first_err = Some(err);
-                                        break;
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                            if let Some(err) = first_err {
-                                Err(err)
-                            } else {
-                                provider
-                                    .parse_responses(&spec, &responses, now_ms)
-                                    .map_err(|e| e.to_string())
-                            }
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                WeatherProviderKind::MyWeatherEnergy => {
-                    let provider = MyWeatherEnergyProvider::new(providers_cfg.my_weather_energy);
-                    match provider.build_requests(&spec) {
-                        Ok(reqs) => {
-                            let raw = net::execute_batch(reqs).await;
-                            match raw.into_iter().next() {
-                                Some(Ok(resp)) => provider
-                                    .parse_responses(&spec, &[resp], now_ms)
-                                    .map_err(|e| e.to_string()),
-                                Some(Err(e)) => Err(e),
-                                None => Err("empty request batch".into()),
-                            }
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                WeatherProviderKind::Fixture => unreachable!(),
-            };
+            let result = fetch_forecast(kind, &providers_cfg, &spec, now_ms).await;
 
             store.loading_forecast.set(false);
             match result {
-                Ok(series) => {
+                Ok((series, source)) => {
                     store.status_notice.set(None);
-                    store.apply_forecast(series, true);
+                    store.apply_forecast(series, source, true);
                     let report = store.report.get_untracked();
                     if report.action != Action::Go || report.risk_level != RiskLevel::Low {
                         let _ = show_notification(Notification::new(
@@ -947,10 +965,12 @@ impl AppStore {
                         .await;
                     }
                 }
-                Err(err) => {
-                    store.status_notice.set(Some(
-                        format!("Network unavailable ({err}); using cached forecast").into(),
-                    ));
+                Err(error) => {
+                    let source = store.forecast.with_untracked(ForecastSource::retained);
+                    batch(|| {
+                        store.forecast_source.set(source);
+                        store.status_notice.set(Some(error.notice(source)));
+                    });
                 }
             }
         });
@@ -1603,6 +1623,191 @@ impl Default for AppStore {
     }
 }
 
+// Keep only safe error categories: transport messages, payloads and configuration
+// details may contain credentials and must never become user-facing notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForecastFetchError {
+    NetworkOffline,
+    ConnectionFailed,
+    HttpStatus(u16),
+    Parse,
+    Configuration,
+}
+
+impl From<ProviderError> for ForecastFetchError {
+    fn from(error: ProviderError) -> Self {
+        match error {
+            ProviderError::HttpStatus { status, .. } => Self::HttpStatus(status),
+            ProviderError::Parse(_) => Self::Parse,
+            ProviderError::Config(_) | ProviderError::Unavailable(_) => Self::Configuration,
+        }
+    }
+}
+
+impl ForecastFetchError {
+    fn notice(self, source: ForecastSource) -> SharedString {
+        let demo = source == ForecastSource::Fixture;
+        match (self, demo) {
+            (Self::NetworkOffline, true) => t!("header_update_network_demo"),
+            (Self::NetworkOffline, false) => t!("header_update_network_cache"),
+            (Self::ConnectionFailed, true) => t!("header_update_unreachable_demo"),
+            (Self::ConnectionFailed, false) => t!("header_update_unreachable_cache"),
+            (Self::HttpStatus(status), true) => {
+                t!("header_update_http_demo", status = status.to_string())
+            }
+            (Self::HttpStatus(status), false) => {
+                t!("header_update_http_cache", status = status.to_string())
+            }
+            (Self::Parse, true) => t!("header_update_parse_demo"),
+            (Self::Parse, false) => t!("header_update_parse_cache"),
+            (Self::Configuration, true) => t!("header_update_config_demo"),
+            (Self::Configuration, false) => t!("header_update_config_cache"),
+        }
+        .into()
+    }
+}
+
+async fn fetch_forecast(
+    kind: WeatherProviderKind,
+    config: &ProvidersConfig,
+    spec: &WeatherFetchSpec,
+    now_ms: i64,
+) -> Result<(ForecastSeries, ForecastSource), ForecastFetchError> {
+    let primary_error = match kind {
+        WeatherProviderKind::Fixture => {
+            return FixtureProvider
+                .parse_responses(spec, &[], 0)
+                .map(|series| (series, ForecastSource::Fixture))
+                .map_err(ForecastFetchError::from);
+        }
+        WeatherProviderKind::MyWeatherEnergy => {
+            let primary = MyWeatherEnergyProvider::new(config.my_weather_energy.clone());
+            match fetch_provider(&primary, spec, now_ms).await {
+                Ok(series) => return Ok((series, ForecastSource::MyWeatherEnergy)),
+                Err(error) => Some(error),
+            }
+        }
+        WeatherProviderKind::OpenMeteo => None,
+    };
+    let provider = OpenMeteoProvider::new(config.open_meteo.clone());
+    let series = fetch_provider(&provider, spec, now_ms)
+        .await
+        .map_err(|error| merge_fetch_errors(primary_error, error))?;
+    let source = if kind == WeatherProviderKind::MyWeatherEnergy {
+        ForecastSource::OpenMeteoFallback
+    } else {
+        ForecastSource::OpenMeteo
+    };
+    Ok((series, source))
+}
+
+async fn fetch_provider(
+    provider: &impl WeatherProvider,
+    spec: &WeatherFetchSpec,
+    now_ms: i64,
+) -> Result<ForecastSeries, ForecastFetchError> {
+    let requests = provider
+        .build_requests(spec)
+        .map_err(|_| ForecastFetchError::Configuration)?;
+    let mut results = net::execute_batch(requests).await.into_iter();
+    let primary = results.next().ok_or(ForecastFetchError::Configuration)?;
+    let optional: Vec<_> = results.collect();
+    let primary = match primary {
+        Ok(response) => response,
+        Err(primary_error) => {
+            // An optional HTTP response proves reachability, but cannot
+            // replace the missing primary forecast data.
+            if let Some(response) = optional.iter().find_map(|result| result.as_ref().ok()) {
+                return Err(if response.is_success() {
+                    ForecastFetchError::ConnectionFailed
+                } else {
+                    ForecastFetchError::HttpStatus(response.status)
+                });
+            }
+            return Err(classify_transport_errors(
+                std::iter::once(primary_error.as_str()).chain(
+                    optional
+                        .iter()
+                        .filter_map(|result| result.as_ref().err().map(String::as_str)),
+                ),
+            ));
+        }
+    };
+    let mut responses = vec![primary];
+    // Open-Meteo's second request is optional ICON-D2 lightning data.
+    responses.extend(optional.into_iter().filter_map(Result::ok));
+    provider
+        .parse_responses(spec, &responses, now_ms)
+        .map_err(ForecastFetchError::from)
+}
+
+fn merge_fetch_errors(
+    primary: Option<ForecastFetchError>,
+    fallback: ForecastFetchError,
+) -> ForecastFetchError {
+    match (primary, fallback) {
+        (_, ForecastFetchError::HttpStatus(_) | ForecastFetchError::Parse) => fallback,
+        (Some(primary @ (ForecastFetchError::HttpStatus(_) | ForecastFetchError::Parse)), _) => {
+            primary
+        }
+        (Some(ForecastFetchError::ConnectionFailed), _)
+        | (_, ForecastFetchError::ConnectionFailed) => ForecastFetchError::ConnectionFailed,
+        (Some(ForecastFetchError::NetworkOffline), _) | (_, ForecastFetchError::NetworkOffline) => {
+            ForecastFetchError::NetworkOffline
+        }
+        (_, fallback) => fallback,
+    }
+}
+
+fn classify_transport_errors<'a>(errors: impl IntoIterator<Item = &'a str>) -> ForecastFetchError {
+    let mut saw_error = false;
+    for error in errors {
+        saw_error = true;
+        if classify_transport_error(error) == ForecastFetchError::ConnectionFailed {
+            return ForecastFetchError::ConnectionFailed;
+        }
+    }
+    if saw_error {
+        ForecastFetchError::NetworkOffline
+    } else {
+        ForecastFetchError::Configuration
+    }
+}
+
+fn classify_transport_error(error: &str) -> ForecastFetchError {
+    let error = error.to_ascii_lowercase();
+    const EXCLUSIONS: &[&str] = &[
+        "tls",
+        "ssl",
+        "certificate",
+        "connection refused",
+        "econnrefused",
+        "timed out",
+        "timeout",
+        "dns",
+        "access_denied",
+        "invalid url",
+    ];
+    const OFFLINE_MARKERS: &[&str] = &[
+        "not connected to the internet",
+        "internet connection appears to be offline",
+        "network is unreachable",
+        "enetunreach",
+        "network connection was lost",
+        "data not allowed",
+        "network offline",
+        "no network",
+    ];
+
+    if EXCLUSIONS.iter().any(|marker| error.contains(marker)) {
+        return ForecastFetchError::ConnectionFailed;
+    }
+    if OFFLINE_MARKERS.iter().any(|marker| error.contains(marker)) {
+        return ForecastFetchError::NetworkOffline;
+    }
+    ForecastFetchError::ConnectionFailed
+}
+
 fn load_fixture_forecast(site: &Site) -> ForecastSeries {
     let spec = WeatherFetchSpec {
         site: site.clone(),
@@ -1738,4 +1943,113 @@ fn critical_alert_copy_is_preserved(candidate: &str, copy: &alerts::RoleAlertCop
     ]
     .iter()
     .any(|contradiction| text.contains(contradiction))
+}
+
+#[cfg(test)]
+mod forecast_fetch_error_tests {
+    use super::{
+        ForecastFetchError, classify_transport_error, classify_transport_errors, merge_fetch_errors,
+    };
+    use hackstem_providers::ProviderError;
+
+    #[test]
+    fn upstream_errors_keep_their_category_and_discard_private_details() {
+        for (error, expected) in [
+            (
+                ProviderError::Config("private configuration detail".into()),
+                ForecastFetchError::Configuration,
+            ),
+            (
+                ProviderError::Parse("private payload detail".into()),
+                ForecastFetchError::Parse,
+            ),
+            (
+                ProviderError::Unavailable("private provider detail".into()),
+                ForecastFetchError::Configuration,
+            ),
+            (
+                ProviderError::HttpStatus {
+                    status: 401,
+                    body: "private response detail".into(),
+                },
+                ForecastFetchError::HttpStatus(401),
+            ),
+        ] {
+            let classified = ForecastFetchError::from(error);
+            assert_eq!(classified, expected);
+            assert!(!format!("{classified:?}").contains("private"));
+        }
+    }
+
+    #[test]
+    fn transport_classification_only_calls_explicit_device_offline_errors_network_offline() {
+        for error in [
+            "not connected to the internet",
+            "The Internet connection appears to be offline",
+            "network is unreachable",
+            "ENETUNREACH",
+            "network connection was lost",
+            "data not allowed",
+            "network offline",
+            "no network",
+        ] {
+            assert_eq!(
+                classify_transport_error(error),
+                ForecastFetchError::NetworkOffline,
+                "{error}"
+            );
+        }
+
+        for error in [
+            "connection refused",
+            "ECONNREFUSED",
+            "TLS handshake failed",
+            "SSL error",
+            "certificate expired",
+            "request timed out",
+            "timeout",
+            "DNS lookup failed",
+            "access_denied",
+            "invalid URL",
+            "unexpected socket error",
+            "EHOSTUNREACH",
+            "no route to host",
+            "TLS failed: network is unreachable",
+        ] {
+            assert_eq!(
+                classify_transport_error(error),
+                ForecastFetchError::ConnectionFailed,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_service_or_host_response_evidence_rules_out_network_offline() {
+        assert_eq!(
+            classify_transport_errors(["network is unreachable", "connection refused",]),
+            ForecastFetchError::ConnectionFailed
+        );
+        assert_eq!(
+            merge_fetch_errors(
+                Some(ForecastFetchError::ConnectionFailed),
+                ForecastFetchError::NetworkOffline,
+            ),
+            ForecastFetchError::ConnectionFailed
+        );
+        assert_eq!(
+            merge_fetch_errors(
+                Some(ForecastFetchError::Configuration),
+                ForecastFetchError::ConnectionFailed,
+            ),
+            ForecastFetchError::ConnectionFailed
+        );
+        assert_eq!(
+            merge_fetch_errors(
+                Some(ForecastFetchError::Configuration),
+                ForecastFetchError::NetworkOffline,
+            ),
+            ForecastFetchError::NetworkOffline
+        );
+    }
 }

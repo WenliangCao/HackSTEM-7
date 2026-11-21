@@ -218,7 +218,7 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
     )?;
     app.wait_for("GO")?;
     assert!(app.shows("Hardegsen Wind Farm"));
-    assert!(app.shows("Online · updated 08:00"));
+    assert!(app.shows("Demo · data from 08:00"));
     assert!(
         app.screen()
             .matches("id:decision-risk-badge >> text:With caution")?
