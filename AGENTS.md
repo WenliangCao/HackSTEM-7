@@ -11,6 +11,31 @@
 
 如果当前运行环境未自动挂载上述两个 skill，请直接先读取上述两个 `SKILL.md` 及其相关 `references/` 再动手编码或审核。
 
+## 先用官方组件，不要自己造
+
+写或改任何界面之前，先按顺序查下面两处。有对应的，必须照着用，不许用 `view` 加点击事件自己拼：
+
+1. **官方组件**：<https://nsh.dev/elements.md>（单个组件见 `https://nsh.dev/elements/{name}.md`；本地源码在 `~/.cargo/registry/src/*/nsh-base-0.6.1/src/`）。`nsh_base` 只提供行为（焦点、键盘、读屏、展开收起、单选等），外观由 `crates/app/src/ui/` 统一定义。
+2. **官方示例**：NSH 仓库的 `examples/gallery-rs/native/src/demos/`（<https://github.com/longbridge/nsh/tree/v0.6.1/examples/gallery-rs/native/src/demos>）。例如 AI 聊天参照 `demos/chat/`，列表参照 `demos/lists.rs`，表单参照 `demos/form.rs`。
+
+常见对应：
+
+| 需求 | 用这个 |
+|---|---|
+| 分段选择、几个选项选一个 | `ToggleGroup`（单选）或 `RadioGroup` |
+| 展开 / 收起 | `Collapsible` 或 `Accordion` |
+| 底部弹窗、对话框、菜单、提示 | `Sheet`、`Dialog` / `AlertDialog`、`Menu`、`Toast` |
+| 会增长的列表（聊天、历史） | `virtual_list` |
+| AI 回复里的 Markdown | `TextView` |
+| 底部 Tab、系统日期选择 | `nsh_mobile` 的 `TabBar`、`DateTimePicker` |
+
+规则：
+
+- 外观只在 `crates/app/src/ui/` 里包一次，界面文件只调用 `ui/` 里的控件。缺少的外观先在 `ui/` 里加一个 variant。
+- 确实没有官方组件或示例可用时，才允许自己写，并在提交说明里写明查过哪些组件、为什么不适用。
+- 审核时要检查有没有重复造官方已有的组件；有的话判为不通过。
+- 只做任务清单里的事。清单外的改动（比如顺手重做某个页面）先报告，不要直接做。
+
 ## 构建与检查规范
 
 - 所有 Rust 构建、检查、测试、运行和 lint 一律使用普通 `cargo`（本机为 `huacnlee/cargo`，跨 worktree 共享构建缓存）：
