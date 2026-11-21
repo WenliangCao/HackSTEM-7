@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 const OFFLINE_KEY: &str = "hackstem.offline_mode.v1";
 const AI_KEY: &str = "hackstem.ai_config.v1";
 const PROVIDER_KEY: &str = "hackstem.weather_provider.v1";
+const MWE_CONFIG_KEY: &str = "hackstem.mwe_config.v1";
 const AI_URL: &str = "https://cloud.example.invalid/v1";
 const CLOUD_EXPLANATION: &str = "The deterministic core found the earliest suitable window. Recheck conditions before starting.";
 
@@ -202,6 +203,28 @@ fn weather_network() -> Arc<StubNetwork> {
             reply.send(response(
                 json!({"utc_offset_seconds": 3600, "hourly": hourly}),
             ));
+        })),
+    )]))
+}
+
+fn mwe_network() -> Arc<StubNetwork> {
+    Arc::new(StubNetwork::new([(
+        "POST http://127.0.0.1:8787/forecast".to_owned(),
+        StubRoute::Handler(Arc::new(|request, reply| {
+            let body = request_json(&request.body);
+            let mut row = serde_json::Map::new();
+            row.insert("timestamp".into(), body["from"].clone());
+            for variable in body["variables"].as_array().expect("requested variables") {
+                let id = variable.as_str().expect("variable ID");
+                let value = match id {
+                    "t2m" => 12.0,
+                    "rh2m" => 70.0,
+                    "vis" => 10_000.0,
+                    _ => 1.0,
+                };
+                row.insert(id.to_owned(), json!(value));
+            }
+            reply.send(response(json!({"data": [row]})));
         })),
     )]))
 }
@@ -480,6 +503,70 @@ fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result
     app.press("id:provider-mwe")?;
     assert_eq!(storage.entries()[PROVIDER_KEY], "my_weather_energy");
     assert!(app.screen().selected("id:provider-mwe")?);
+    Ok(())
+}
+
+#[test]
+fn settings_save_and_persist_runtime_mwe_configuration_then_fetch() -> Result<(), String> {
+    let storage = storage(false);
+    let network = mwe_network();
+    let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
+    open_settings(&mut app)?;
+    app.press("id:settings-weather-source-btn")?;
+    assert!(app.screen().selected("id:provider-mwe")?);
+    replace(
+        &mut app,
+        "id:mwe-endpoint-input",
+        "http://127.0.0.1:8787/forecast",
+    )?;
+    replace(&mut app, "id:mwe-auth-input", "Bearer local-test")?;
+    replace(
+        &mut app,
+        "id:mwe-variables-input",
+        "wind_speed_ms = wind-new\nwind_gust_ms = gust\nlightning_probability_pct = lpi\nprecipitation_mm_h = precip\ntemperature_2m_c = t2m\nrelative_humidity_pct = rh2m\nvisibility_m = vis\nsnowfall_cm_h = snow",
+    )?;
+    app.press("id:mwe-save-btn")?;
+    app.wait_until("MWE request finishes", Duration::from_secs(3), |_| {
+        storage
+            .entries()
+            .contains_key("hackstem.forecast.v1.hardegsen")
+    })?;
+    let saved: Value =
+        serde_json::from_str(&storage.entries()[MWE_CONFIG_KEY]).expect("saved MWE config");
+    assert_eq!(saved["endpoint"], "http://127.0.0.1:8787/forecast");
+    assert_eq!(saved["auth_value"], "Bearer local-test");
+    assert_eq!(saved["variables"]["wind_speed_ms"], "wind-new");
+    let requests = network.requests();
+    let request = requests.first().expect("MWE request");
+    assert!(request.url.ends_with("/forecast"));
+    assert!(
+        request
+            .headers
+            .iter()
+            .any(|(name, value)| name == "Authorization" && value == "Bearer local-test")
+    );
+    let body = request_json(&request.body);
+    assert!(
+        body["variables"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("wind-new"))
+    );
+    drop(app);
+    let mut restored = start::<SettingsHarness>(storage, no_network())?;
+    open_settings(&mut restored)?;
+    restored.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        restored.screen().input_text("id:mwe-endpoint-input")?,
+        Some("http://127.0.0.1:8787/forecast")
+    );
+    assert!(
+        restored
+            .screen()
+            .input_text("id:mwe-variables-input")?
+            .unwrap_or_default()
+            .contains("wind_speed_ms = wind-new")
+    );
     Ok(())
 }
 

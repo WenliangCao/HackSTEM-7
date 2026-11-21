@@ -1,6 +1,13 @@
 use chrono::Timelike;
-use hackstem_core::config::{load_embedded_providers_config, load_embedded_sites_config};
-use hackstem_core::{LpiBreakpoint, MyWeatherEnergyConfig, MyWeatherEnergyVariables};
+use hackstem_core::config::{
+    load_embedded_providers_config, load_embedded_sites_config, load_embedded_tasks_config,
+    parse_mwe_config,
+};
+use hackstem_core::evaluator::evaluate_hour;
+use hackstem_core::{
+    ExtraThresholdBound, LpiBreakpoint, MyWeatherEnergyConfig, MyWeatherEnergyVariables, TaskId,
+    TaskThresholds, ThresholdBound, ThresholdDirection,
+};
 use hackstem_providers::weather::fixture::{EMBEDDED_HARDEGSEN_FIXTURE, FixtureProvider};
 use hackstem_providers::weather::my_weather_energy::MyWeatherEnergyProvider;
 use hackstem_providers::weather::open_meteo::{
@@ -104,6 +111,7 @@ fn mwe_config() -> MyWeatherEnergyConfig {
         relative_humidity_pct: "humidity".into(),
         visibility_m: "visibility".into(),
         snowfall_cm_h: "snow".into(),
+        extra: std::collections::BTreeMap::new(),
     };
     config
 }
@@ -710,6 +718,19 @@ fn mwe_missing_official_lightning_uses_marked_fallback_instead_of_official_zero(
         assert_close(forecast.hours[0].lightning_probability_pct, 60.0);
         assert!(forecast.hours[0].lightning_is_estimated);
     }
+
+    let mut row = mwe_row();
+    row.as_object_mut().expect("row").remove("lightning");
+    let forecast = MyWeatherEnergyProvider::new(mwe_config())
+        .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+        .expect("lightning data gap");
+    assert_eq!(forecast.hours[0].lightning_probability_pct, 0.0);
+    assert!(!forecast.hours[0].lightning_is_estimated);
+    assert!(
+        forecast.hours[0]
+            .missing_fields
+            .contains(&"lightning_probability_pct".into())
+    );
 }
 
 #[test]
@@ -748,24 +769,72 @@ fn mwe_rejects_misaligned_columns_and_invalid_or_missing_required_values() {
         Err(ProviderError::Parse(_))
     ));
     for value in [
-        Value::Null,
         json!("NaN"),
         json!("infinity"),
         json!("bad number"),
+        json!([1.0]),
+        json!(false),
     ] {
         let mut row = mwe_row();
         row["wind"] = value;
-        assert!(matches!(
-            provider.parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0),
-            Err(ProviderError::Parse(_))
-        ));
+        let error = provider
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect_err("invalid numeric value");
+        let ProviderError::Parse(message) = error else {
+            panic!("expected parse error, got {error:?}");
+        };
+        assert!(message.contains("row 1"), "{message}");
+        assert!(
+            message.contains("variable 'wind' (wind_speed_ms)"),
+            "{message}"
+        );
     }
-    let mut row = mwe_row();
-    row.as_object_mut().expect("row").remove("humidity");
-    assert!(matches!(
-        provider.parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0),
-        Err(ProviderError::Parse(_))
-    ));
+    for (provider_id, canonical) in [
+        ("wind", "wind_speed_ms"),
+        ("gust", "wind_gust_ms"),
+        ("rain", "precipitation_mm_h"),
+        ("temperature", "temperature_2m_c"),
+        ("humidity", "relative_humidity_pct"),
+    ] {
+        for absent_value in [None, Some(Value::Null), Some(json!(""))] {
+            let mut row = mwe_row();
+            if let Some(value) = absent_value {
+                row[provider_id] = value;
+            } else {
+                row.as_object_mut().expect("row").remove(provider_id);
+            }
+            let forecast = provider
+                .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+                .expect("missing required field is a data gap");
+            assert!(forecast.hours[0].missing_fields.contains(&canonical.into()));
+            match canonical {
+                "wind_speed_ms" => assert_eq!(forecast.hours[0].wind_speed_ms, 0.0),
+                "wind_gust_ms" => assert_eq!(forecast.hours[0].wind_gust_ms, 0.0),
+                "precipitation_mm_h" => assert_eq!(forecast.hours[0].precipitation_mm_h, 0.0),
+                "temperature_2m_c" => assert_eq!(forecast.hours[0].temperature_2m_c, 0.0),
+                "relative_humidity_pct" => {
+                    assert_eq!(forecast.hours[0].relative_humidity_pct, 0.0)
+                }
+                _ => unreachable!(),
+            }
+            let mut task = load_embedded_tasks_config()
+                .expect("tasks")
+                .find(TaskId::TowerNacelleInspection)
+                .expect("task")
+                .clone();
+            task.thresholds = TaskThresholds {
+                wind_speed_ms: Some(ThresholdBound::new(100.0, None)),
+                wind_gust_ms: Some(ThresholdBound::new(100.0, None)),
+                precipitation_mm_h: Some(ThresholdBound::new(100.0, None)),
+                temperature_min_c: Some(ThresholdBound::new(-50.0, None)),
+                relative_humidity_pct: Some(ThresholdBound::new(101.0, None)),
+                ..TaskThresholds::default()
+            };
+            let evaluation = evaluate_hour(&forecast.hours[0], &task);
+            assert!(!evaluation.suitable);
+            assert_eq!(evaluation.missing_data, [canonical]);
+        }
+    }
 }
 
 #[test]
@@ -774,7 +843,7 @@ fn mwe_rejects_malformed_csv_and_invalid_timestamps() {
     for text in [
         "",
         "wind,gust\n36,54",
-        "timestamp,wind\n1796281200000",
+        "timestamp,wind\nnot-a-time,36",
         "timestamp,wind\n\"unclosed,36",
         "{invalid JSON",
     ] {
@@ -820,4 +889,342 @@ fn mwe_rejects_unsupported_units_and_epoch_overflow() {
         ),
         Err(ProviderError::Parse(_))
     ));
+}
+
+#[test]
+fn mwe_selects_matching_nested_location_and_uses_its_offset() {
+    let payload = json!({
+        "utc_offset_seconds": -18000,
+        "locations": [
+            {"lat": 40.0, "lon": -75.0, "utc_offset_seconds": 0, "data": [mwe_row()]},
+            {"lat": 51.651, "lon": 9.831, "utc_offset_seconds": 7200, "data": [
+                {"timestamp": "2026-12-03T08:00", "wind": 36, "gust": 54,
+                 "lightning": 2, "rain": 0.1, "temperature": 8.5, "humidity": 80}
+            ]}
+        ]
+    });
+    let forecast = MyWeatherEnergyProvider::new(mwe_config())
+        .parse_responses(&spec(), &[json_response(&payload)], 0)
+        .expect("selected location");
+    assert_eq!(forecast.hours.len(), 1);
+    assert_eq!(forecast.hours[0].local_time.hour(), 8);
+    assert_eq!(forecast.hours[0].epoch_ms, 1_796_277_600_000);
+
+    let aliases = ["coordinates", "sites"];
+    for alias in aliases {
+        let aliased = json!({
+            alias: [{"lat": 51.65, "lon": 9.83, "utc_offset_seconds": 3600,
+                "timestamps": [1_796_281_200_000_i64],
+                "variables": {
+                    "wind": [36], "gust": [54], "lightning": [2], "rain": [0.1],
+                    "temperature": [8.5], "humidity": [80]
+                }}]
+        });
+        let forecast = MyWeatherEnergyProvider::new(mwe_config())
+            .parse_responses(&spec(), &[json_response(&aliased)], 0)
+            .expect("aliased nested columns");
+        assert_eq!(forecast.hours[0].local_time.hour(), 8);
+        assert_eq!(forecast.hours[0].epoch_ms, 1_796_281_200_000);
+    }
+}
+
+#[test]
+fn mwe_honors_custom_timestamp_field_for_rows_nested_columns_and_csv() {
+    let mut config = mwe_config();
+    config.timestamp_field = "valid_at".into();
+    let provider = MyWeatherEnergyProvider::new(config.clone());
+    let mut row = mwe_row();
+    row["valid_at"] = row["timestamp"].clone();
+    row.as_object_mut().expect("row").remove("timestamp");
+    let rows = provider
+        .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+        .expect("custom row timestamp");
+    assert_eq!(rows.hours[0].local_time.hour(), 8);
+
+    let columns = json!({"timestamps": ["2026-12-03T08:00:00+01:00"], "variables": {
+        "wind": [36], "gust": [54], "lightning": [2], "rain": [0.1],
+        "temperature": [8.5], "humidity": [80]
+    }});
+    let columns = provider
+        .parse_responses(&spec(), &[json_response(&columns)], 0)
+        .expect("custom column timestamp");
+    assert_eq!(columns.hours[0].local_time.hour(), 8);
+
+    let nested = json!({"locations": [{"lat": 51.65, "lon": 9.83,
+    "timestamps": ["2026-12-03T08:00:00+01:00"], "variables": {
+        "wind": [36], "gust": [54], "lightning": [2], "rain": [0.1],
+        "temperature": [8.5], "humidity": [80]
+    }}]});
+    let nested = provider
+        .parse_responses(&spec(), &[json_response(&nested)], 0)
+        .expect("custom nested timestamp");
+    assert_eq!(nested.hours[0].local_time.hour(), 8);
+
+    let csv = "valid_at,wind,gust,lightning,rain,temperature,humidity\n2026-12-03T08:00:00+01:00,36,54,2,0.1,8.5,80";
+    let csv = provider
+        .parse_responses(&spec(), &[response(csv)], 0)
+        .expect("custom CSV timestamp");
+    assert_eq!(csv.hours[0].local_time.hour(), 8);
+}
+
+#[test]
+fn mwe_converts_all_configured_variable_units() {
+    for (unit, expected) in [("m/s", 36.0), ("km/h", 10.0), ("knots", 36.0 * 0.514444)] {
+        let mut config = mwe_config();
+        config.units.wind = unit.into();
+        let forecast = MyWeatherEnergyProvider::new(config)
+            .parse_responses(&spec(), &[json_response(&json!({"data": [mwe_row()]}))], 0)
+            .expect("wind unit");
+        assert_close(forecast.hours[0].wind_speed_ms, expected);
+    }
+    for (unit, input, expected) in [("C", 20.0, 20.0), ("K", 293.15, 20.0), ("F", 68.0, 20.0)] {
+        let mut config = mwe_config();
+        config.units.temperature = unit.into();
+        let mut row = mwe_row();
+        row["temperature"] = json!(input);
+        let forecast = MyWeatherEnergyProvider::new(config)
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect("temperature unit");
+        assert_close(forecast.hours[0].temperature_2m_c, expected);
+    }
+    for (unit, input, expected) in [("%", 0.42, 0.42), ("0-1", 0.42, 42.0)] {
+        let mut config = mwe_config();
+        config.units.lightning = unit.into();
+        let mut row = mwe_row();
+        row["lightning"] = json!(input);
+        let forecast = MyWeatherEnergyProvider::new(config)
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect("lightning unit");
+        assert_close(forecast.hours[0].lightning_probability_pct, expected);
+    }
+    for (unit, interval, input, expected) in [
+        ("mm/h", 1.0, 6.0, 6.0),
+        ("mm", 3.0, 6.0, 2.0),
+        ("mm/h", 3.0, 6.0, 2.0),
+    ] {
+        let mut config = mwe_config();
+        config.units.precipitation = unit.into();
+        config.units.precipitation_interval_hours = interval;
+        let mut row = mwe_row();
+        row["rain"] = json!(input);
+        let forecast = MyWeatherEnergyProvider::new(config)
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect("precipitation unit");
+        assert_close(forecast.hours[0].precipitation_mm_h, expected);
+    }
+    for (unit, input, expected) in [("m", 1000.0, 1000.0), ("km", 1.0, 1000.0)] {
+        let mut config = mwe_config();
+        config.units.visibility = unit.into();
+        let mut row = mwe_row();
+        row["visibility"] = json!(input);
+        let forecast = MyWeatherEnergyProvider::new(config)
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect("visibility unit");
+        assert_eq!(forecast.hours[0].visibility_m, Some(expected));
+    }
+    for (unit, input, expected) in [("cm/h", 2.0, 2.0), ("mm/h", 20.0, 2.0)] {
+        let mut config = mwe_config();
+        config.units.snowfall = unit.into();
+        let mut row = mwe_row();
+        row["snow"] = json!(input);
+        let forecast = MyWeatherEnergyProvider::new(config)
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect("snowfall unit");
+        assert_eq!(forecast.hours[0].snowfall_cm_h, Some(expected));
+    }
+}
+
+#[test]
+fn mwe_rejects_invalid_units_and_precipitation_intervals() {
+    for (name, unit) in [
+        ("wind", "mph"),
+        ("temperature", "rankine"),
+        ("lightning", "volts"),
+        ("precipitation", "inches"),
+        ("visibility", "feet"),
+        ("snowfall", "inches/hour"),
+    ] {
+        let mut config = mwe_config();
+        match name {
+            "wind" => config.units.wind = unit.into(),
+            "temperature" => config.units.temperature = unit.into(),
+            "lightning" => config.units.lightning = unit.into(),
+            "precipitation" => config.units.precipitation = unit.into(),
+            "visibility" => config.units.visibility = unit.into(),
+            "snowfall" => config.units.snowfall = unit.into(),
+            _ => unreachable!(),
+        }
+        assert!(matches!(
+            MyWeatherEnergyProvider::new(config).parse_responses(
+                &spec(),
+                &[json_response(&json!({"data": [mwe_row()]}))],
+                0
+            ),
+            Err(ProviderError::Config(_))
+        ));
+    }
+    for interval in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut config = mwe_config();
+        config.units.precipitation_interval_hours = interval;
+        assert!(matches!(
+            MyWeatherEnergyProvider::new(config).parse_responses(
+                &spec(),
+                &[json_response(&json!({"data": [mwe_row()]}))],
+                0
+            ),
+            Err(ProviderError::Config(_))
+        ));
+    }
+}
+
+#[test]
+fn mwe_sends_numeric_string_ids_and_reads_numeric_array_variable_ids() {
+    let mut config = mwe_config();
+    config.variables.wind_speed_ms = "101".into();
+    config.variables.wind_gust_ms = "102".into();
+    config
+        .variables
+        .extra
+        .insert("soil_moisture".into(), "402".into());
+    let provider = MyWeatherEnergyProvider::new(config.clone());
+    let request = provider.build_requests(&spec()).expect("request");
+    let body: Value =
+        serde_json::from_slice(request[0].body.as_ref().expect("body")).expect("request JSON");
+    assert_eq!(
+        body["variables"],
+        json!([
+            "101",
+            "102",
+            "lightning",
+            "rain",
+            "temperature",
+            "humidity",
+            "visibility",
+            "snow",
+            "402"
+        ])
+    );
+
+    let parsed = parse_mwe_config(
+        r#"endpoint = "https://weather.example.invalid"
+[variables]
+wind_speed_ms = 101
+wind_gust_ms = 102
+[variables.extra]
+soil_moisture = 402
+"#,
+    )
+    .expect("integer IDs in TOML");
+    assert_eq!(parsed.variables.wind_speed_ms, "101");
+    assert_eq!(parsed.variables.extra["soil_moisture"], "402");
+
+    let payload = json!({"timestamps": ["2026-12-03T08:00:00+01:00"], "variables": [
+        {"id": 101, "values": [36]}, {"id": 102, "values": [54]},
+        {"id": "lightning", "values": [2]}, {"id": "rain", "values": [0.1]},
+        {"id": "temperature", "values": [8.5]}, {"id": "humidity", "values": [80]},
+        {"id": "402", "values": [0.7]}
+    ]});
+    let forecast = provider
+        .parse_responses(&spec(), &[json_response(&payload)], 0)
+        .expect("numeric IDs in array variables");
+    assert_close(forecast.hours[0].wind_speed_ms, 36.0);
+    assert_close(forecast.hours[0].extra["soil_moisture"], 0.7);
+}
+
+#[test]
+fn mwe_extracts_configured_and_unmapped_extras_for_threshold_evaluation() {
+    let mut config = mwe_config();
+    config
+        .variables
+        .extra
+        .insert("soil_moisture".into(), "402".into());
+    let mut row = mwe_row();
+    row["402"] = json!(0.7);
+    row["unmapped_index"] = json!(42.0);
+    let forecast = MyWeatherEnergyProvider::new(config)
+        .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+        .expect("extra fields");
+    assert_eq!(forecast.hours[0].extra["soil_moisture"], 0.7);
+    assert_eq!(forecast.hours[0].extra["unmapped_index"], 42.0);
+
+    let mut task = load_embedded_tasks_config()
+        .expect("tasks")
+        .find(TaskId::TowerNacelleInspection)
+        .expect("task")
+        .clone();
+    task.thresholds.extra.insert(
+        "soil_moisture".into(),
+        ExtraThresholdBound {
+            limit: 0.5,
+            warn: None,
+            direction: ThresholdDirection::Max,
+            unit: Some("ratio".into()),
+            label: Some("Soil moisture".into()),
+        },
+    );
+    let evaluation = evaluate_hour(&forecast.hours[0], &task);
+    assert!(!evaluation.suitable);
+    assert_eq!(evaluation.extra_checks[0].actual, Some(0.7));
+}
+
+#[test]
+fn mwe_marks_only_incomplete_hours_unsuitable_and_reports_contextual_errors() {
+    let mut missing = mwe_row();
+    missing["timestamp"] = json!("2026-12-03T08:00:00+01:00");
+    missing["wind"] = Value::Null;
+    let mut valid = mwe_row();
+    valid["timestamp"] = json!("2026-12-03T09:00:00+01:00");
+    let forecast = MyWeatherEnergyProvider::new(mwe_config())
+        .parse_responses(
+            &spec(),
+            &[json_response(&json!({"data": [missing, valid]}))],
+            0,
+        )
+        .expect("partial data gaps");
+    assert_eq!(forecast.hours.len(), 2);
+    assert!(
+        forecast.hours[0]
+            .missing_fields
+            .contains(&"wind_speed_ms".into())
+    );
+    assert!(forecast.hours[1].missing_fields.is_empty());
+    let mut task = load_embedded_tasks_config()
+        .expect("tasks")
+        .find(TaskId::TowerNacelleInspection)
+        .expect("task")
+        .clone();
+    task.thresholds = TaskThresholds {
+        wind_speed_ms: Some(ThresholdBound::new(100.0, None)),
+        ..TaskThresholds::default()
+    };
+    assert!(!evaluate_hour(&forecast.hours[0], &task).suitable);
+    assert!(evaluate_hour(&forecast.hours[1], &task).suitable);
+
+    for (row, expected) in [
+        (
+            {
+                let mut row = mwe_row();
+                row["wind"] = json!([1.0]);
+                row
+            },
+            "variable 'wind'",
+        ),
+        (
+            {
+                let mut row = mwe_row();
+                row["timestamp"] = json!("yesterday");
+                row
+            },
+            "timestamp field 'timestamp'",
+        ),
+    ] {
+        let error = MyWeatherEnergyProvider::new(mwe_config())
+            .parse_responses(&spec(), &[json_response(&json!({"data": [row]}))], 0)
+            .expect_err("contextual parse failure");
+        let ProviderError::Parse(message) = error else {
+            panic!("expected parse error, got {error:?}");
+        };
+        assert!(message.contains("row 1"), "{message}");
+        assert!(message.contains(expected), "{message}");
+    }
 }

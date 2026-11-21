@@ -5,6 +5,7 @@ pub mod evaluator;
 pub mod intent;
 pub mod model;
 pub mod offline_advisor;
+pub mod offline_intent;
 pub mod sms;
 pub mod what_if;
 
@@ -15,8 +16,9 @@ pub use config::{
 };
 pub use model::{
     Action, AdvisorOutput, AlertChannel, AlertSeverity, AssessmentReport, CacheStatus,
-    CautionReason, EvalOptions, FactorReading, ForecastSeries, HourEvaluation, HourlyWeather,
-    LocaleCode, MetricCheck, MetricKind, MetricStatus, ParsedIntent, PlannedPeriod, Priority,
-    RiskLevel, Role, ScheduledAlert, Site, TaskId, TaskSpec, TaskThresholds, ThresholdBound,
-    TimeWindow, WhatIfIntentKind, WhatIfResult, WorkingHours,
+    CautionReason, EvalOptions, ExtraMetricCheck, ExtraThresholdBound, FactorReading,
+    ForecastSeries, HourEvaluation, HourlyWeather, LocaleCode, MetricCheck, MetricKind,
+    MetricStatus, ParsedIntent, PlannedPeriod, Priority, RiskLevel, Role, ScheduledAlert, Site,
+    TaskId, TaskSpec, TaskThresholds, ThresholdBound, ThresholdDirection, TimeWindow,
+    WhatIfIntentKind, WhatIfResult, WorkingHours,
 };

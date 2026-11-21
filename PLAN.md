@@ -327,3 +327,16 @@ HackSTEM-7/
 2. **更新阈值与风场**：替换 `config/tasks.toml`、`config/sites.toml`，重新 `nsh run`。
 3. **验证官方测试用例**：逐一跑通 Manager（7 天）与 Technician（24 小时），核对窗口与解释一致。
 4. **Pitch 演示流**：在线查询 → What-if 自由提问 → 一键模拟断网（缓存 + 预置告警继续工作）→ 模拟 SMS → 切换 DE/ES → 展示性能实测数字。
+
+---
+
+## 9. 赛前准备阶段进展（`docs/NEXT_PHASE.md` P0 → P1）
+
+| 工作包 | 状态 | 关键交付与验证 |
+| :--- | :--- | :--- |
+| **P0-0 主办方 API 无缝切换准备** | ✅ 已完成 | 新增独立开发工具 crate `crates/devtools`（不进 App 依赖），提供 `mwe-mock`（支持 `rows`/`columns`/`nested`/`csv`、`epoch_ms`/`epoch_s`/`iso`/`iso_offset`、不透明及数字变量 ID、全变量单位换算与 6 种故障注入）、`mwe-probe`（自动探测并输出 TOML + `fieldsafety://config?mwe=...` deeplink）、`thresholds-import`（CSV/JSON 阈值导入 + `extra.<var>` + 自定义任务 + `?tasks=...` deeplink）及 `scripts/day-of.md` 15 分钟演练清单。加固 `MyWeatherEnergyProvider`（`nested`、可配 `timestamp_field`、全变量单位、数字 ID、数据缺口不中断整次解析），App 默认走 MWE 路径，设置页支持运行时修改配置与 deeplink 一键导入，逐小时视图与解释支持展示额外变量与“数据缺失”。已完成全形态一致性与两次“意外配置”端到端演练测试。 |
+| **P0-C 离线意图解析升级** | ✅ 已完成 | 新增 `crates/core/src/offline_intent.rs` 并接入 `crates/app/src/state.rs`，支持 EN/DE/ES 星期几（含“从周二挪到周三”目标日优先）、“后天”“下周”、动态站点与运行时任务列表（含自定义任务）及双任务串联。brief 6.1 三道原题在三语断网下全部端到端通过。 |
+| **P0-A Safety Copilot（工具调用 Agent）** | ⏳ 待开始 | 拆分为 4 个并行模块：`tools.rs`、4 协议 tool calling、`agent.rs` 循环与数值/时间防编造校验、助手界面与工具卡片。 |
+| **P0-B 内置 AI Provider 与真模型验证** | ⏳ 待开始 | 本地 `llm-mock` + 10 标准题 EN/DE/ES 录制回放与延迟/token 统计；获得 `FIELDSAFETY_LLM_KEY` 后执行真模型复核。 |
+| **P0-D 经理周计划** | ⏳ 待开始 | `planner.rs` 优先级贪心排班（Critical > High > Medium + 人数）与 7 天视图顶部“本周计划”卡片及“为什么”Copilot 联动。 |
+| **P1-E / F / G / H 加分项** | ⏳ 待开始 | 角色差异化告警、06:00 离线每日简报、`check-cases` 批量校验、`docs/DEPLOYMENT.md` 与成本测算。 |

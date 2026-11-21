@@ -11,7 +11,11 @@ pub fn build_intent_prompt(
     known_sites: &[Site],
     today_iso: &str,
 ) -> AiPrompt {
-    let tasks = TaskId::ALL.map(TaskId::slug).join(", ");
+    let tasks = TaskId::ALL
+        .iter()
+        .map(TaskId::slug)
+        .collect::<Vec<_>>()
+        .join(", ");
     let sites: Vec<_> = known_sites
         .iter()
         .map(|site| json!({"id": site.id, "name": site.name}))

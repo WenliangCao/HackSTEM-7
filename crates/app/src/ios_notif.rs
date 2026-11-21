@@ -17,7 +17,10 @@ pub fn sync_scheduled_alerts(
 
     let center = UNUserNotificationCenter::currentNotificationCenter();
     if !previous_ids.is_empty() {
-        let old_ns: Vec<_> = previous_ids.iter().map(|id| NSString::from_str(id)).collect();
+        let old_ns: Vec<_> = previous_ids
+            .iter()
+            .map(|id| NSString::from_str(id))
+            .collect();
         center.removePendingNotificationRequestsWithIdentifiers(&NSArray::from_retained_slice(
             &old_ns,
         ));

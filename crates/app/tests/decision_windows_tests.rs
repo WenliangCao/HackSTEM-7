@@ -3,6 +3,7 @@ use std::time::Duration;
 use hackstem_app::state::embedded_translations;
 use hackstem_app::ui::theme::embedded_theme_tokens;
 use hackstem_core::TaskId;
+use hackstem_core::{ExtraThresholdBound, ThresholdDirection};
 use hackstem_providers::{WeatherFetchSpec, WeatherProvider, weather::fixture::FixtureProvider};
 use nsh_core::{
     ViewKind,
@@ -37,6 +38,118 @@ fn start() -> Result<Headless, String> {
         },
         Vec::new(),
     )
+}
+
+fn start_windows(locale: &str, mut entries: Vec<(String, String)>) -> Result<Headless, String> {
+    entries.push(("hackstem.language_pref.v1".into(), locale.into()));
+    let mut app = start_with(
+        Environment {
+            os: Os::MacOs,
+            ..Environment::default()
+        },
+        entries,
+    )?;
+    app.press("id:nav-tab-windows")?;
+    app.wait_for("id:windows-24h")?;
+    Ok(app)
+}
+
+#[test]
+fn extra_variables_and_missing_forecast_data_render_in_all_languages() -> Result<(), String> {
+    let mut forecast = FixtureProvider
+        .parse_responses(
+            &WeatherFetchSpec {
+                site: hackstem_core::config::load_embedded_sites_config()
+                    .map_err(|error| error.to_string())?
+                    .find("hardegsen")
+                    .cloned()
+                    .ok_or("Hardegsen site missing")?,
+                from_epoch_ms: 0,
+                to_epoch_ms: 0,
+                forecast_days: 2,
+            },
+            &[],
+            0,
+        )
+        .map_err(|error| error.to_string())?;
+    for hour in &mut forecast.hours {
+        hour.extra.insert("ice_thickness".into(), 2.0);
+        hour.missing_fields.push("wind_gust_ms".into());
+    }
+    let mut tasks =
+        hackstem_core::config::load_embedded_tasks_config().map_err(|error| error.to_string())?;
+    let task = tasks
+        .tasks
+        .iter_mut()
+        .find(|task| task.id == TaskId::BladeDelaminationRepair)
+        .ok_or("repair task missing")?;
+    task.thresholds.extra.insert(
+        "ice_thickness".into(),
+        ExtraThresholdBound {
+            limit: 1.0,
+            warn: Some(0.5),
+            direction: ThresholdDirection::Max,
+            unit: Some("mm".into()),
+            label: Some("Ice layer".into()),
+        },
+    );
+    let forecast_json = serde_json::to_string(&forecast).map_err(|error| error.to_string())?;
+    let tasks_json = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
+
+    for (locale, missing, gaps_note, extra_reading, extra_thresholds) in [
+        (
+            "en",
+            "Data missing · Gusts",
+            "Data missing in some forecast hours",
+            "Ice layer 2.0 mm",
+            "warn ≥ 0.5 mm · limit < 1.0 mm",
+        ),
+        (
+            "de",
+            "Daten fehlen · Böen",
+            "Daten fehlen in einigen Prognosestunden",
+            "Ice layer 2,0 mm",
+            "Warnung ≥ 0,5 mm · Grenze < 1,0 mm",
+        ),
+        (
+            "es",
+            "Faltan datos · Ráfagas",
+            "Faltan datos en algunas horas del pronóstico",
+            "Ice layer 2,0 mm",
+            "aviso ≥ 0,5 mm · límite < 1,0 mm",
+        ),
+    ] {
+        let entries = vec![
+            (
+                "hackstem.forecast.v1.hardegsen".into(),
+                forecast_json.clone(),
+            ),
+            ("hackstem.tasks_config.v1".into(), tasks_json.clone()),
+        ];
+        let mut app = start_windows(locale, entries)?;
+        app.press("id:nav-tab-decision")?;
+        assert!(app.shows(gaps_note));
+        assert!(app.shows("Ice layer"));
+        app.press("id:nav-tab-windows")?;
+        app.press("id:hour-08")?;
+        assert!(
+            app.screen()
+                .matches(&format!("id:hour-08 >> text:{missing}"))?
+        );
+        assert!(
+            app.shows(extra_reading),
+            "missing {extra_reading}: {:?}",
+            app.screen().texts()
+        );
+        assert!(app.screen().matches(&format!(
+            "id:hour-hazard-inspector >> text:{extra_thresholds}"
+        ))?);
+        assert!(
+            app.screen()
+                .matches(&format!("id:hour-hazard-inspector >> text:{missing}"))?
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -133,7 +246,10 @@ fn task_factors_reflect_recommended_window_without_contradicting_go() -> Result<
     let mut app = start()?;
     assert!(app.shows("GO"));
     assert!(app.shows("08:00 – 14:00"));
-    assert_eq!(app.screen().count("id:task-risk-factors >> text:Unsafe")?, 0);
+    assert_eq!(
+        app.screen().count("id:task-risk-factors >> text:Unsafe")?,
+        0
+    );
     assert_eq!(
         app.screen()
             .count("id:task-risk-factors >> text:/Above limit/")?,

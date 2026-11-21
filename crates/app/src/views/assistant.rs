@@ -51,7 +51,7 @@ pub fn assistant_view() -> impl IntoElement {
             text(move || {
                 let locale = store.locale.get();
                 let task = store.task_id.get();
-                let task_name = short_task_label(task, locale);
+                let task_name = short_task_label(&task, &store.task_spec(&task).name, locale);
                 let source = store.ai_config.with(|config| {
                     if store.offline_mode.get() || config.protocol == AiProtocolKind::Offline {
                         ai_protocol_display_name(AiProtocolKind::Offline, locale).to_owned()
@@ -133,51 +133,46 @@ pub fn assistant_view() -> impl IntoElement {
                         .return_key_type(ReturnKeyType::Send)
                         .on_submit(move |_: &str| submit()),
                 )
-                .child(
-                    {
-                        let send_disabled = move || {
-                            store.loading_ai.get() || draft.with(|text| text.trim().is_empty())
-                        };
-                        button()
-                            .test_id("assistant-send-btn")
-                            .accessibility_label(move || Some(t!("assistant_send").into()))
-                            .disabled(send_disabled)
-                            .min_h(px(44.0))
-                            .px_4()
-                            .py_2()
-                            .items_center()
-                            .justify_center()
-                            .rounded(move || theme().radius)
-                            .bg(move || {
-                                if send_disabled() {
-                                    theme().muted
-                                } else {
-                                    primary_button_bg()
-                                }
-                            })
-                            .transition_colors()
-                            .duration(FAST_MS)
-                            .hover(|style| style.opacity(0.92))
-                            .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
-                            .when(reduce_motion(), |el| el.active(|s| s.opacity(0.8)))
-                            .focus_visible(|s| {
-                                s.outline(px(2.0)).outline_color(move || theme().ring)
-                            })
-                            .on_press(submit)
-                            .child(
-                                text(move || t!("assistant_send"))
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || {
-                                        if send_disabled() {
-                                            text_subtle()
-                                        } else {
-                                            primary_button_fg()
-                                        }
-                                    }),
-                            )
-                    },
-                ),
+                .child({
+                    let send_disabled =
+                        move || store.loading_ai.get() || draft.with(|text| text.trim().is_empty());
+                    button()
+                        .test_id("assistant-send-btn")
+                        .accessibility_label(move || Some(t!("assistant_send").into()))
+                        .disabled(send_disabled)
+                        .min_h(px(44.0))
+                        .px_4()
+                        .py_2()
+                        .items_center()
+                        .justify_center()
+                        .rounded(move || theme().radius)
+                        .bg(move || {
+                            if send_disabled() {
+                                theme().muted
+                            } else {
+                                primary_button_bg()
+                            }
+                        })
+                        .transition_colors()
+                        .duration(FAST_MS)
+                        .hover(|style| style.opacity(0.92))
+                        .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
+                        .when(reduce_motion(), |el| el.active(|s| s.opacity(0.8)))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                        .on_press(submit)
+                        .child(
+                            text(move || t!("assistant_send"))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    if send_disabled() {
+                                        text_subtle()
+                                    } else {
+                                        primary_button_fg()
+                                    }
+                                }),
+                        )
+                }),
         )
 }
 
@@ -272,7 +267,7 @@ fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
         )
 }
 
-fn short_task_label(task: TaskId, locale: LocaleCode) -> &'static str {
+fn short_task_label(task: &TaskId, fallback_name: &str, locale: LocaleCode) -> String {
     let (german, spanish) = match task {
         TaskId::SiteAccess => ("Standortzugang", "Acceso al sitio"),
         TaskId::MajorCorrectiveMaintenance => ("Große Instandsetzung", "Mantenimiento mayor"),
@@ -280,11 +275,12 @@ fn short_task_label(task: TaskId, locale: LocaleCode) -> &'static str {
         TaskId::BladeReplacement => ("Rotorblattaustausch", "Sustitución de pala"),
         TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
         TaskId::TowerNacelleInspection => ("Turminspektion", "Inspección de torre"),
+        TaskId::Custom(_) => return fallback_name.to_owned(),
     };
     match locale {
-        LocaleCode::De => german,
-        LocaleCode::Es => spanish,
-        LocaleCode::En => task.short_label(),
+        LocaleCode::De => german.to_owned(),
+        LocaleCode::Es => spanish.to_owned(),
+        LocaleCode::En => task.short_label().to_owned(),
     }
 }
 

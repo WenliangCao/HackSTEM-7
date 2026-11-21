@@ -183,12 +183,20 @@ mod tests {
                 ("GO hero", "safety-go", "hero-foreground"),
                 ("WAIT hero", "safety-caution", "hero-foreground"),
                 ("NO-GO hero", "safety-nogo", "hero-foreground"),
-                ("Primary button", "button-primary", "button-primary-foreground"),
+                (
+                    "Primary button",
+                    "button-primary",
+                    "button-primary-foreground",
+                ),
                 ("Primary token pair", "primary", "primary-foreground"),
                 ("Primary text on background", "background", "primary"),
                 ("Primary text on card", "card", "primary"),
                 ("Primary text on accent", "accent", "primary"),
-                ("Destructive button", "destructive", "destructive-foreground"),
+                (
+                    "Destructive button",
+                    "destructive",
+                    "destructive-foreground",
+                ),
             ] {
                 let bg = token(bg_key);
                 let fg = token(fg_key);

@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,8 +34,7 @@ impl Role {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TaskId {
     SiteAccess,
     MajorCorrectiveMaintenance,
@@ -41,6 +42,7 @@ pub enum TaskId {
     BladeReplacement,
     BladeDelaminationRepair,
     TowerNacelleInspection,
+    Custom(String),
 }
 
 impl TaskId {
@@ -53,18 +55,40 @@ impl TaskId {
         TaskId::TowerNacelleInspection,
     ];
 
-    pub const fn primary_role(self) -> Role {
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let normalized = trimmed.to_ascii_lowercase();
+        Some(match normalized.as_str() {
+            "site_access" => Self::SiteAccess,
+            "major_corrective_maintenance" => Self::MajorCorrectiveMaintenance,
+            "crane_operation" => Self::CraneOperation,
+            "blade_replacement" => Self::BladeReplacement,
+            "blade_delamination_repair" => Self::BladeDelaminationRepair,
+            "tower_nacelle_inspection" => Self::TowerNacelleInspection,
+            _ => Self::Custom(trimmed.to_owned()),
+        })
+    }
+
+    pub fn is_custom(&self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    pub fn primary_role(&self) -> Role {
         match self {
             Self::SiteAccess | Self::MajorCorrectiveMaintenance | Self::CraneOperation => {
                 Role::SiteManager
             }
             Self::BladeReplacement
             | Self::BladeDelaminationRepair
-            | Self::TowerNacelleInspection => Role::SiteTechnician,
+            | Self::TowerNacelleInspection
+            | Self::Custom(_) => Role::SiteTechnician,
         }
     }
 
-    pub const fn slug(self) -> &'static str {
+    pub fn slug(&self) -> &str {
         match self {
             Self::SiteAccess => "site_access",
             Self::MajorCorrectiveMaintenance => "major_corrective_maintenance",
@@ -72,10 +96,11 @@ impl TaskId {
             Self::BladeReplacement => "blade_replacement",
             Self::BladeDelaminationRepair => "blade_delamination_repair",
             Self::TowerNacelleInspection => "tower_nacelle_inspection",
+            Self::Custom(slug) => slug.as_str(),
         }
     }
 
-    pub const fn short_label(self) -> &'static str {
+    pub fn short_label(&self) -> &str {
         match self {
             Self::SiteAccess => "Site Access",
             Self::MajorCorrectiveMaintenance => "Major Maintenance",
@@ -83,7 +108,22 @@ impl TaskId {
             Self::BladeReplacement => "Blade Replacement",
             Self::BladeDelaminationRepair => "Blade Repair",
             Self::TowerNacelleInspection => "Tower Inspection",
+            Self::Custom(slug) => slug.as_str(),
         }
+    }
+}
+
+impl Serialize for TaskId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.slug())
+    }
+}
+
+impl<'de> Deserialize<'de> for TaskId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_slug(&raw)
+            .ok_or_else(|| serde::de::Error::custom("task id must not be empty"))
     }
 }
 
@@ -152,6 +192,19 @@ impl MetricKind {
             Self::SnowfallCmH => "cm/h",
         }
     }
+
+    pub const fn canonical_field(self) -> &'static str {
+        match self {
+            Self::WindSpeedMs => "wind_speed_ms",
+            Self::WindGustMs => "wind_gust_ms",
+            Self::LightningProbabilityPct => "lightning_probability_pct",
+            Self::PrecipitationMmH => "precipitation_mm_h",
+            Self::TemperatureMinC | Self::TemperatureMaxC => "temperature_2m_c",
+            Self::RelativeHumidityPct => "relative_humidity_pct",
+            Self::VisibilityMinM => "visibility_m",
+            Self::SnowfallCmH => "snowfall_cm_h",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -186,6 +239,50 @@ impl ThresholdBound {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThresholdDirection {
+    #[default]
+    Max,
+    Min,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraThresholdBound {
+    pub limit: f64,
+    pub warn: Option<f64>,
+    #[serde(default)]
+    pub direction: ThresholdDirection,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl ExtraThresholdBound {
+    pub fn effective_warn(&self) -> f64 {
+        if let Some(warn) = self.warn {
+            return warn;
+        }
+        match self.direction {
+            ThresholdDirection::Max => {
+                if self.limit > 0.0 {
+                    self.limit * 0.85
+                } else {
+                    self.limit - 1.0
+                }
+            }
+            ThresholdDirection::Min => {
+                if self.limit > 0.0 {
+                    self.limit * 1.15
+                } else {
+                    self.limit + 1.0
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TaskThresholds {
     pub wind_speed_ms: Option<ThresholdBound>,
@@ -197,6 +294,8 @@ pub struct TaskThresholds {
     pub relative_humidity_pct: Option<ThresholdBound>,
     pub visibility_min_m: Option<ThresholdBound>,
     pub snowfall_cm_h: Option<ThresholdBound>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, ExtraThresholdBound>,
 }
 
 /// Local-time operating hours during which a task can be scheduled (`[start_hour, end_hour)`).
@@ -259,6 +358,8 @@ pub struct TaskSpec {
     #[serde(default)]
     pub working_hours: Option<WorkingHours>,
     pub thresholds: TaskThresholds,
+    #[serde(default)]
+    pub rationales: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,6 +379,10 @@ pub struct HourlyWeather {
     pub weather_code: Option<u16>,
     pub cape_j_kg: Option<f64>,
     pub lpi_j_kg: Option<f64>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub missing_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +424,18 @@ pub struct MetricCheck {
     pub is_estimated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraMetricCheck {
+    pub id: String,
+    pub label: String,
+    pub unit: String,
+    pub direction: ThresholdDirection,
+    pub actual: Option<f64>,
+    pub warn: f64,
+    pub limit: f64,
+    pub status: MetricStatus,
+}
+
 /// A factor's worst reading over a forecast interval.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FactorReading {
@@ -342,6 +459,10 @@ pub struct HourEvaluation {
     pub has_warn: bool,
     pub checks: Vec<MetricCheck>,
     pub violated_metrics: Vec<MetricKind>,
+    #[serde(default)]
+    pub extra_checks: Vec<ExtraMetricCheck>,
+    #[serde(default)]
+    pub missing_data: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,6 +542,10 @@ pub struct AssessmentReport {
     pub cache_age_hours: f64,
     pub is_stale: bool,
     pub uses_estimated_lightning: bool,
+    #[serde(default)]
+    pub extra_hazards: Vec<String>,
+    #[serde(default)]
+    pub has_data_gaps: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

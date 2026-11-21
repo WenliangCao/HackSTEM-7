@@ -93,6 +93,8 @@ fn report(action: Action, risk_level: RiskLevel) -> AssessmentReport {
         cache_age_hours: 1.0,
         is_stale: false,
         uses_estimated_lightning: false,
+        extra_hazards: Vec::new(),
+        has_data_gaps: false,
     }
 }
 
@@ -122,6 +124,8 @@ fn evaluated_hour(hour: u32, suitable: bool, lightning: f64) -> HourEvaluation {
             is_estimated: false,
         }],
         violated_metrics,
+        extra_checks: Vec::new(),
+        missing_data: Vec::new(),
     }
 }
 
@@ -145,7 +149,7 @@ fn stub_report(
     let mut report = report(Action::Go, RiskLevel::Low);
     report.site = forecast.site.clone();
     report.role = role;
-    report.task = task.id;
+    report.task = task.id.clone();
     report.planned = planned;
     report.recommended_window = Some(window(planned.start, planned.end));
     report.all_windows_in_horizon = report.recommended_window.clone().into_iter().collect();
@@ -461,7 +465,7 @@ fn chain_passes_target_day_to_both_evaluations_and_keeps_warnings() {
             planned(),
             EvalOptions::new(0),
             |forecast, role, task, period, options| {
-                calls.borrow_mut().push((task.id, period));
+                calls.borrow_mut().push((task.id.clone(), period));
                 let mut report = stub_report(forecast, role, task, period, options);
                 report.all_windows_in_horizon[0].has_warn = true;
                 report.all_windows_in_horizon[0].warn_metrics = vec![MetricKind::WindSpeedMs];
@@ -721,6 +725,8 @@ fn what_if_respects_working_hours_across_reschedule_earliest_and_chain() {
                 weather_code: Some(0),
                 cape_j_kg: Some(0.0),
                 lpi_j_kg: Some(0.0),
+                extra: std::collections::BTreeMap::new(),
+                missing_fields: Vec::new(),
             }
         })
         .collect();
@@ -885,7 +891,7 @@ fn sms_always_fits_all_tasks_and_preserves_mandatory_fields() {
                 (Action::NoGo, "NO-GO", RiskLevel::High, "HIGH"),
             ] {
                 let mut report = report(action, risk);
-                report.task = task;
+                report.task = task.clone();
                 report.site.name = name.clone();
                 report.primary_hazards = vec![
                     MetricKind::LightningProbabilityPct,

@@ -965,6 +965,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hackstem-devtools"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hackstem-core",
+ "hackstem-providers",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "hackstem-providers"
 version = "0.1.0"
 dependencies = [

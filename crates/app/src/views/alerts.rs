@@ -207,9 +207,7 @@ fn sms_card(store: AppStore, timeline: Memo<Vec<MergedFieldAlert>>) -> impl Into
     let preview = computed(move || {
         let locale = store.locale.get();
         timeline.with(|alerts| {
-            let critical = alerts
-                .iter()
-                .find(|alert| alert.primary.kind.is_critical());
+            let critical = alerts.iter().find(|alert| alert.primary.kind.is_critical());
             let trigger = critical
                 .or_else(|| alerts.first())
                 .map(|alert| alert.trigger);
@@ -462,15 +460,13 @@ impl FieldAlert {
                     ),
                 }
             }
-            AlertKind::Lightning => {
-                localized(
-                    locale,
-                    "Stop work — lightning risk",
-                    "Arbeit einstellen — Blitzgefahr",
-                    "Detén el trabajo — riesgo de rayos",
-                )
-                .to_owned()
-            }
+            AlertKind::Lightning => localized(
+                locale,
+                "Stop work — lightning risk",
+                "Arbeit einstellen — Blitzgefahr",
+                "Detén el trabajo — riesgo de rayos",
+            )
+            .to_owned(),
         }
     }
 

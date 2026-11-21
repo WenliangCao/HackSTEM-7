@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::{
     Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
-    LocaleCode, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel, Role, ScheduledAlert,
-    Site, SitesConfig, TaskId, TasksConfig, WhatIfIntentKind, WorkingHours, alerts, cache, config,
-    evaluator, intent, offline_advisor, sms, what_if,
+    LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel,
+    Role, ScheduledAlert, Site, SitesConfig, TaskId, TaskSpec, TasksConfig, WhatIfIntentKind,
+    WorkingHours, alerts, cache, config, evaluator, intent, offline_advisor, offline_intent, sms,
+    what_if,
 };
 use hackstem_providers::ai::prompt::{
     build_assessment_explanation_prompt, build_intent_prompt, build_what_if_explanation_prompt,
@@ -163,6 +164,9 @@ pub struct AppStore {
     pub windows_range_7d: Signal<bool>,
     pub offline_mode: Signal<bool>,
     pub weather_provider: Signal<WeatherProviderKind>,
+    pub mwe_config: Signal<MyWeatherEnergyConfig>,
+    pub tasks_config: Signal<TasksConfig>,
+    pub config_import_status: Signal<SharedString>,
     pub ai_config: Signal<AiConfig>,
     pub ai_test_status: Signal<SharedString>,
     pub forecast: Signal<ForecastSeries>,
@@ -181,7 +185,6 @@ pub struct AppStore {
     pub chat_messages: Signal<Vec<ChatMessage>>,
 
     app_config: Stored<AppConfig>,
-    tasks_config: Stored<TasksConfig>,
     providers_config: Stored<ProvidersConfig>,
     next_id: Stored<u64>,
     scheduled_ios_ids: Stored<Vec<String>>,
@@ -198,16 +201,33 @@ impl AppStore {
         let app_config = config::load_embedded_app_config().expect("embedded app.toml");
         let sites_config: SitesConfig =
             config::load_embedded_sites_config().expect("embedded sites.toml");
-        let tasks_config = config::load_embedded_tasks_config().expect("embedded tasks.toml");
-        let providers_config =
+        let embedded_tasks_config =
+            config::load_embedded_tasks_config().expect("embedded tasks.toml");
+        let tasks_config = store::load_tasks_config().unwrap_or(embedded_tasks_config);
+        let mut providers_config =
             config::load_embedded_providers_config().expect("embedded providers.toml");
+        let mwe_config =
+            store::load_mwe_config().unwrap_or_else(|| providers_config.my_weather_energy.clone());
+        providers_config.my_weather_energy = mwe_config.clone();
 
         let initial_site = sites_config
             .find(&app_config.default_site_id)
             .cloned()
             .unwrap_or_else(|| sites_config.sites[0].clone());
         let initial_role = Role::SiteTechnician;
-        let initial_task = TaskId::BladeDelaminationRepair;
+        let initial_task = tasks_config
+            .find(&TaskId::BladeDelaminationRepair)
+            .filter(|task| task.role == initial_role)
+            .or_else(|| {
+                tasks_config
+                    .tasks
+                    .iter()
+                    .find(|task| task.role == initial_role)
+            })
+            .or_else(|| tasks_config.tasks.first())
+            .expect("tasks config must not be empty")
+            .id
+            .clone();
         let initial_lang_pref = store::load_language_preference()
             .map(|raw| LanguagePreference::parse(&raw))
             .unwrap_or(LanguagePreference::FollowSystem);
@@ -218,7 +238,7 @@ impl AppStore {
         let initial_offline = store::load_offline_mode();
         let initial_provider = store::load_weather_provider()
             .map(|raw| WeatherProviderKind::parse(&raw))
-            .unwrap_or(WeatherProviderKind::Fixture);
+            .unwrap_or_else(|| WeatherProviderKind::parse(&app_config.default_weather_provider));
 
         let default_ai = AiConfig {
             protocol: match app_config.ai.protocol.as_str() {
@@ -250,7 +270,7 @@ impl AppStore {
             default_working_hours: Some(app_config.working_hours),
         };
         let task_spec = tasks_config
-            .find(initial_task)
+            .find(&initial_task)
             .expect("embedded tasks.toml contains initial task");
         let initial_report = evaluator::evaluate(
             &initial_forecast,
@@ -259,15 +279,14 @@ impl AppStore {
             planned,
             eval_opts,
         );
-        let initial_cache = cache::compute_cache_status(
-            &initial_forecast,
-            now_ms,
-            app_config.stale_after_hours,
-        );
+        let initial_cache =
+            cache::compute_cache_status(&initial_forecast, now_ms, app_config.stale_after_hours);
         let initial_advice = offline_advisor::explain_assessment(&initial_report, initial_locale);
         let initial_alerts = alerts::generate_alert_timeline(&initial_report);
-        let initial_sms =
-            SharedString::from(sms::format_merged_alerts_sms(&initial_report, &initial_alerts));
+        let initial_sms = SharedString::from(sms::format_merged_alerts_sms(
+            &initial_report,
+            &initial_alerts,
+        ));
 
         let store = Self {
             active_tab: signal(0),
@@ -286,6 +305,9 @@ impl AppStore {
             windows_range_7d: signal(initial_role == Role::SiteManager),
             offline_mode: signal(initial_offline),
             weather_provider: signal(initial_provider),
+            mwe_config: signal(mwe_config),
+            tasks_config: signal(tasks_config.clone()),
+            config_import_status: signal(SharedString::default()),
             ai_config: signal(initial_ai),
             ai_test_status: signal(SharedString::from("")),
             forecast: signal(initial_forecast),
@@ -303,7 +325,6 @@ impl AppStore {
             selected_hour_index: signal(None),
             chat_messages: signal(Vec::new()),
             app_config: stored(app_config),
-            tasks_config: stored(tasks_config),
             providers_config: stored(providers_config),
             next_id: stored(1),
             scheduled_ios_ids: stored(Vec::new()),
@@ -346,16 +367,34 @@ impl AppStore {
     }
 
     pub fn tasks_for_current_role(&self) -> Vec<TaskId> {
-        self.role.get().default_tasks().to_vec()
+        let role = self.role.get();
+        self.all_tasks_ordered(role)
+            .into_iter()
+            .filter(|task| task.role == role)
+            .map(|task| task.id)
+            .collect()
     }
 
-    pub fn task_spec(&self, id: TaskId) -> hackstem_core::TaskSpec {
+    pub fn all_tasks_ordered(&self, role: Role) -> Vec<TaskSpec> {
+        self.tasks_config.with(|config| {
+            config
+                .tasks
+                .iter()
+                .filter(|task| task.role == role)
+                .chain(config.tasks.iter().filter(|task| task.role != role))
+                .cloned()
+                .collect()
+        })
+    }
+
+    pub fn task_spec(&self, id: &TaskId) -> hackstem_core::TaskSpec {
         self.tasks_config
             .with(|cfg| cfg.find(id).cloned())
-            .expect("task exists in embedded config")
+            .or_else(|| self.tasks_config.with(|cfg| cfg.tasks.first().cloned()))
+            .expect("task exists in config")
     }
 
-    pub fn effective_working_hours(&self, id: TaskId) -> Option<WorkingHours> {
+    pub fn effective_working_hours(&self, id: &TaskId) -> Option<WorkingHours> {
         let task = self.task_spec(id);
         let default_hours = self.app_config.with(|cfg| cfg.working_hours);
         task.working_hours.or(Some(default_hours))
@@ -363,11 +402,17 @@ impl AppStore {
 
     pub fn select_role(&self, role: Role) {
         let current_task = self.task_id.get_untracked();
-        let next_task = if role.default_tasks().contains(&current_task) {
-            current_task
-        } else {
-            role.default_tasks()[0]
-        };
+        let allowed_tasks = self.all_tasks_ordered(role);
+        let next_task = allowed_tasks
+            .iter()
+            .find(|task| task.id == current_task && task.role == role)
+            .map(|task| task.id.clone())
+            .or_else(|| allowed_tasks.first().map(|task| task.id.clone()))
+            .or_else(|| {
+                self.tasks_config
+                    .with(|config| config.tasks.first().map(|task| task.id.clone()))
+            })
+            .expect("tasks config must not be empty");
         batch(|| {
             self.role.set(role);
             self.task_id.set(next_task);
@@ -481,9 +526,7 @@ impl AppStore {
     pub fn updated_at_label(&self) -> String {
         self.forecast.with(|forecast| {
             if let Some(first) = forecast.hours.first() {
-                let offset_ms = forecast
-                    .fetched_at_epoch_ms
-                    .saturating_sub(first.epoch_ms);
+                let offset_ms = forecast.fetched_at_epoch_ms.saturating_sub(first.epoch_ms);
                 let local_updated = first.local_time + Duration::milliseconds(offset_ms);
                 local_updated.format("%H:%M").to_string()
             } else {
@@ -526,6 +569,43 @@ impl AppStore {
         self.refresh_ai_explanation();
     }
 
+    pub fn update_mwe_config(&self, config: MyWeatherEnergyConfig) {
+        store::save_mwe_config(&config);
+        self.providers_config
+            .with(|providers| providers.my_weather_energy = config.clone());
+        self.mwe_config.set(config);
+        self.config_import_status.set(t!("settings_saved").into());
+        if self.weather_provider.get_untracked() == WeatherProviderKind::MyWeatherEnergy
+            && !self.offline_mode.get_untracked()
+        {
+            self.refresh_forecast();
+        }
+    }
+
+    pub fn update_tasks_config(&self, config: TasksConfig) {
+        store::save_tasks_config(&config);
+        let role = self.role.get_untracked();
+        let current_task = self.task_id.get_untracked();
+        let next_task = if config.find(&current_task).is_some() {
+            current_task
+        } else {
+            config
+                .tasks
+                .iter()
+                .find(|task| task.role == role)
+                .or_else(|| config.tasks.first())
+                .expect("tasks config must not be empty")
+                .id
+                .clone()
+        };
+        batch(|| {
+            self.tasks_config.set(config);
+            self.task_id.set(next_task);
+        });
+        self.config_import_status.set(t!("settings_saved").into());
+        self.recompute();
+    }
+
     pub fn recompute(&self) {
         let forecast = self.forecast.get_untracked();
         let role = self.role.get_untracked();
@@ -540,7 +620,7 @@ impl AppStore {
 
         let now_ms = reference_now_ms(&forecast);
         let planned = compute_planned_period(&forecast, day_offset, start_hour, duration);
-        let spec = self.task_spec(task);
+        let spec = self.task_spec(&task);
         let eval_opts = EvalOptions {
             now_epoch_ms: now_ms,
             stale_after_hours: stale_after,
@@ -578,10 +658,14 @@ impl AppStore {
     fn apply_forecast(&self, forecast: ForecastSeries, persist: bool) {
         let bytes = if persist {
             store::save_forecast(&forecast.site.id, &forecast).unwrap_or_else(|_| {
-                serde_json::to_string(&forecast).map(|s| s.len()).unwrap_or(0)
+                serde_json::to_string(&forecast)
+                    .map(|s| s.len())
+                    .unwrap_or(0)
             })
         } else {
-            serde_json::to_string(&forecast).map(|s| s.len()).unwrap_or(0)
+            serde_json::to_string(&forecast)
+                .map(|s| s.len())
+                .unwrap_or(0)
         };
         batch(|| {
             self.forecast.set(forecast);
@@ -625,7 +709,8 @@ impl AppStore {
         if let Some(prev) = store.running_fetch.replace(None) {
             prev.cancel();
         }
-        let providers_cfg = store.providers_config.with(|c| c.clone());
+        let mut providers_cfg = store.providers_config.with(|c| c.clone());
+        providers_cfg.my_weather_energy = store.mwe_config.get_untracked();
         store.loading_forecast.set(true);
         store.status_notice.set(None);
 
@@ -767,7 +852,9 @@ impl AppStore {
         let req = match proto.build_request(&cfg, &prompt) {
             Ok(r) => r,
             Err(e) => {
-                store.ai_test_status.set(format!("Config error: {e}").into());
+                store
+                    .ai_test_status
+                    .set(format!("Config error: {e}").into());
                 return;
             }
         };
@@ -780,7 +867,9 @@ impl AppStore {
                         .set(format!("Connected: {}", text.trim()).into()),
                     Err(e) => store.ai_test_status.set(format!("Parse error: {e}").into()),
                 },
-                Err(e) => store.ai_test_status.set(format!("Network error: {e}").into()),
+                Err(e) => store
+                    .ai_test_status
+                    .set(format!("Network error: {e}").into()),
             }
         });
     }
@@ -833,24 +922,42 @@ impl AppStore {
         let role = store.role.get_untracked();
         let site = store.current_site_untracked();
         let known_sites = store.sites.get_untracked();
+        let tasks = store.tasks_config.get_untracked();
         let forecast = store.forecast.get_untracked();
-        let today_iso = compute_planned_period(
+        let today = compute_planned_period(
             &forecast,
             store.planned_day_offset.get_untracked(),
             store.planned_start_hour.get_untracked(),
             store.planned_duration_hours.get_untracked(),
         )
         .start
-        .date()
-        .to_string();
+        .date();
+        let today_iso = today.to_string();
+        let current_task = store.task_id.get_untracked();
 
         if store.offline_mode.get_untracked() || cfg.protocol == AiProtocolKind::Offline {
-            let fallback = infer_local_intent(&trimmed, store.task_id.get_untracked(), &site.id, &forecast);
+            let fallback = offline_intent::parse_offline_intent(
+                &trimmed,
+                today,
+                role,
+                &current_task,
+                &site.id,
+                &known_sites,
+                &tasks,
+            );
             store.execute_solved_what_if(fallback, trimmed, role);
             return;
         }
         let Some(proto) = protocol_for(cfg.protocol) else {
-            let fallback = infer_local_intent(&trimmed, store.task_id.get_untracked(), &site.id, &forecast);
+            let fallback = offline_intent::parse_offline_intent(
+                &trimmed,
+                today,
+                role,
+                &current_task,
+                &site.id,
+                &known_sites,
+                &tasks,
+            );
             store.execute_solved_what_if(fallback, trimmed, role);
             return;
         };
@@ -858,8 +965,15 @@ impl AppStore {
         let req = match proto.build_request(&cfg, &prompt) {
             Ok(r) => r,
             Err(_) => {
-                let fallback =
-                    infer_local_intent(&trimmed, store.task_id.get_untracked(), &site.id, &forecast);
+                let fallback = offline_intent::parse_offline_intent(
+                    &trimmed,
+                    today,
+                    role,
+                    &current_task,
+                    &site.id,
+                    &known_sites,
+                    &tasks,
+                );
                 store.execute_solved_what_if(fallback, trimmed, role);
                 return;
             }
@@ -870,16 +984,21 @@ impl AppStore {
                 .await
                 .and_then(|resp| proto.parse_response(&resp).map_err(|e| e.to_string()))
                 .and_then(|raw| {
-                    intent::parse_and_validate_intent(&raw, &known_sites)
+                    intent::parse_and_validate_intent_with_tasks(&raw, &known_sites, &tasks)
                         .map_err(|e| e.to_string())
                 }) {
                 Ok(valid) => valid,
-                Err(_) => infer_local_intent(
-                    &trimmed,
-                    store.task_id.get_untracked(),
-                    &site.id,
-                    &forecast,
-                ),
+                Err(_) => {
+                    offline_intent::parse_offline_intent(
+                        &trimmed,
+                        today,
+                        role,
+                        &current_task,
+                        &site.id,
+                        &known_sites,
+                        &tasks,
+                    )
+                }
             };
             store.loading_ai.set(false);
             store.execute_solved_what_if(parsed, trimmed, role);
@@ -934,7 +1053,10 @@ impl AppStore {
                         return;
                     }
                 }
-                let reply = format!("{}\n{} {}", offline.headline, offline.action_text, offline.why);
+                let reply = format!(
+                    "{}\n{} {}",
+                    offline.headline, offline.action_text, offline.why
+                );
                 store.push_chat(
                     false,
                     reply,
@@ -1072,71 +1194,4 @@ fn compute_planned_period(
     );
     let end = start + Duration::hours(i64::from(duration_hours.max(1)));
     PlannedPeriod { start, end }
-}
-
-fn infer_local_intent(
-    question: &str,
-    current_task: TaskId,
-    site_id: &str,
-    forecast: &ForecastSeries,
-) -> ParsedIntent {
-    let lower = question.to_ascii_lowercase();
-    let base_day = forecast
-        .hours
-        .first()
-        .map(|h| h.local_time.date())
-        .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
-    if lower.contains("two")
-        || lower.contains("zwei")
-        || lower.contains("dos")
-        || lower.contains("chain")
-    {
-        let second = if current_task == TaskId::TowerNacelleInspection {
-            TaskId::BladeDelaminationRepair
-        } else {
-            TaskId::TowerNacelleInspection
-        };
-        ParsedIntent {
-            intent: WhatIfIntentKind::ChainTasks,
-            task: current_task,
-            site: site_id.to_owned(),
-            target_day: Some(base_day + Duration::days(1)),
-            second_task: Some(second),
-        }
-    } else if lower.contains("earliest")
-        || lower.contains("früh")
-        || lower.contains("tempran")
-        || lower.contains("soon")
-    {
-        ParsedIntent {
-            intent: WhatIfIntentKind::EarliestWindow,
-            task: current_task,
-            site: site_id.to_owned(),
-            target_day: None,
-            second_task: None,
-        }
-    } else if lower.contains("tomorrow")
-        || lower.contains("morgen")
-        || lower.contains("mañana")
-        || lower.contains("move")
-        || lower.contains("shift")
-        || lower.contains("verschieb")
-        || lower.contains("mover")
-    {
-        ParsedIntent {
-            intent: WhatIfIntentKind::Reschedule,
-            task: current_task,
-            site: site_id.to_owned(),
-            target_day: Some(base_day + Duration::days(1)),
-            second_task: None,
-        }
-    } else {
-        ParsedIntent {
-            intent: WhatIfIntentKind::Explain,
-            task: current_task,
-            site: site_id.to_owned(),
-            target_day: None,
-            second_task: None,
-        }
-    }
 }

@@ -230,7 +230,7 @@ fn assert_advice_fields(advice: &AdvisorOutput, locale: LocaleCode) {
 
 fn assert_safe_window(forecast: &ForecastSeries, task_id: TaskId, window: &TimeWindow) {
     let tasks = load_embedded_tasks_config().expect("embedded tasks.toml");
-    let task = tasks.find(task_id).expect("configured task");
+    let task = tasks.find(&task_id).expect("configured task");
     let hours: Vec<_> = forecast
         .hours
         .iter()
@@ -294,7 +294,7 @@ fn hardegsen_blade_repair_to_offline_alert_sms_and_three_language_advice() {
     assert_eq!(window.start, datetime("2026-12-03T08:00:00"));
     assert_eq!(window.end, datetime("2026-12-03T14:00:00"));
     assert_eq!(window.hours, 6);
-    assert_safe_window(&forecast, task.id, window);
+    assert_safe_window(&forecast, task.id.clone(), window);
     let onset = datetime("2026-12-03T14:00:00");
     assert!(report.caution_reasons.iter().any(|reason| matches!(
         reason,
@@ -692,7 +692,7 @@ fn open_meteo_week_and_icon_d2_to_all_six_tasks_for_both_role_horizons() {
     for role in [Role::SiteManager, Role::SiteTechnician] {
         for task_id in TaskId::ALL {
             let task = tasks
-                .find(task_id)
+                .find(&task_id)
                 .expect("each of the six configured tasks");
             let report = evaluator::evaluate(&forecast, role, task, planned_day_shift(), options);
             assert_eq!(report.task, task_id);

@@ -301,7 +301,8 @@ mod shell_tests {
     #[test]
     fn android_refreshes_and_back_dismisses_the_site_picker_before_switching_tabs()
     -> Result<(), String> {
-        let storage = MemoryStorage::new([]);
+        let storage =
+            MemoryStorage::new([("hackstem.weather_provider.v1".into(), "fixture".into())]);
         let mut app = start(Os::Android, storage.clone())?;
         app.press("id:nav-tab-windows")?;
         app.press("id:site-picker-btn")?;
@@ -354,7 +355,7 @@ mod shell_tests {
         app.press("id:settings-ai-provider-row")?;
         assert!(!app.screen().matches("id:ai-url-input")?);
         app.press("id:settings-weather-source-btn")?;
-        assert!(app.screen().selected("id:provider-fixture")?);
+        assert!(app.screen().selected("id:provider-mwe")?);
         app.press("id:settings-offline-switch")?;
         app.press("id:provider-open-meteo")?;
         app.wait_for("text:FieldSafety 0.1 · Weather: Open-Meteo ICON-D2")?;

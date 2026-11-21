@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Weekday};
 use hackstem_core::{
-    ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind, MetricStatus, TaskId,
-    TaskSpec, TimeWindow, WorkingHours, evaluator,
+    ExtraMetricCheck, ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind,
+    MetricStatus, TaskId, TaskSpec, ThresholdDirection, TimeWindow, WorkingHours, evaluator,
 };
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
@@ -26,8 +26,8 @@ pub fn windows_view() -> impl IntoElement {
     let store = app_store();
     let days = computed(move || {
         let task_id = store.task_id.get();
-        let task = store.task_spec(task_id);
-        let working_hours = store.effective_working_hours(task_id);
+        let task = store.task_spec(&task_id);
+        let working_hours = store.effective_working_hours(&task_id);
         let required = task
             .min_consecutive_hours
             .unwrap_or_else(|| store.planned_duration_hours.get().max(1) as usize);
@@ -63,10 +63,15 @@ pub fn windows_view() -> impl IntoElement {
                 )
                 .child(
                     section_title(move || {
+                        let id = store.task_id.get();
                         t!(
                             "windows_best_for",
-                            task = task_short_localized(store.task_id.get(), store.locale.get())
-                                .to_uppercase()
+                            task = task_short_localized(
+                                &id,
+                                &store.task_spec(&id).name,
+                                store.locale.get()
+                            )
+                            .to_uppercase()
                         )
                     })
                     .px_1(),
@@ -180,9 +185,26 @@ struct ForecastHour {
     is_now: bool,
 }
 
+#[derive(Clone, PartialEq)]
+enum InspectorEntry {
+    Metric(MetricCheck),
+    Extra(ExtraMetricCheck),
+    Missing(String),
+}
+
+impl InspectorEntry {
+    fn key(&self) -> String {
+        match self {
+            Self::Metric(check) => format!("metric:{:?}", check.metric),
+            Self::Extra(check) => format!("extra:{}", check.id),
+            Self::Missing(field) => format!("missing:{field}"),
+        }
+    }
+}
+
 fn hourly_outlook(store: AppStore) -> impl IntoElement {
     let hours = computed(move || {
-        let task = store.task_spec(store.task_id.get());
+        let task = store.task_spec(&store.task_id.get());
         store.forecast.with(|forecast| {
             let mut upcoming = forecast
                 .hours
@@ -335,40 +357,90 @@ fn hour_details(store: AppStore, hour: ReadSignal<ForecastHour>) -> impl IntoEle
             details.bind_motion(&enter_fade_up())
         })
         .child(each(
-            move || hour.with(|hour| hour.evaluation.checks.clone()),
-            |check| check.metric,
-            move |check, _| {
+            move || hour.with(|hour| inspector_entries(&hour.evaluation)),
+            InspectorEntry::key,
+            move |entry, index| {
                 view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(status_dot(move || {
-                        check.with(|check| metric_tone(check.status).bar)
-                    }))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(1.0))
-                            .child(
-                                text(move || {
-                                    check.with(|check| metric_reading(check, store.locale.get()))
-                                })
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().foreground)
-                                .tabular_nums(),
-                            )
-                            .child(
-                                text(move || {
-                                    check.with(|check| metric_thresholds(check, store.locale.get()))
-                                })
-                                .text_size(px(12.0))
-                                .text_color(move || theme().muted_foreground)
-                                .tabular_nums(),
-                            ),
-                    )
+                    .child(when(move || index.get() > 0, list_divider))
+                    .child(inspector_entry_row(store, entry))
             },
         ))
+}
+
+fn inspector_entries(hour: &HourEvaluation) -> Vec<InspectorEntry> {
+    let mut entries = hour
+        .checks
+        .iter()
+        .cloned()
+        .map(InspectorEntry::Metric)
+        .chain(hour.extra_checks.iter().cloned().map(InspectorEntry::Extra))
+        .collect::<Vec<_>>();
+    for missing in &hour.missing_data {
+        if !hour.extra_checks.iter().any(|check| check.id == *missing) {
+            entries.push(InspectorEntry::Missing(missing.clone()));
+        }
+    }
+    entries
+}
+
+fn inspector_entry_row(store: AppStore, entry: ReadSignal<InspectorEntry>) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(status_dot(move || {
+            let status = entry.with(|entry| match entry {
+                InspectorEntry::Metric(check) => check.status,
+                InspectorEntry::Extra(check) => check.status,
+                InspectorEntry::Missing(_) => MetricStatus::Exceeded,
+            });
+            metric_tone(status).bar
+        }))
+        .child(
+            view()
+                .flex_1()
+                .gap(px(1.0))
+                .child(
+                    text(move || {
+                        entry.with(|entry| match entry {
+                            InspectorEntry::Metric(check) => {
+                                metric_reading(check, store.locale.get())
+                            }
+                            InspectorEntry::Extra(check) => {
+                                extra_metric_reading(check, store.locale.get())
+                            }
+                            InspectorEntry::Missing(field) => format!(
+                                "{} · {}",
+                                t!("windows_data_missing"),
+                                missing_field_label(field, store.locale.get())
+                            ),
+                        })
+                    })
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground)
+                    .tabular_nums(),
+                )
+                .child(when(
+                    move || entry.with(|entry| !matches!(entry, InspectorEntry::Missing(_))),
+                    move || {
+                        text(move || {
+                            entry.with(|entry| match entry {
+                                InspectorEntry::Metric(check) => {
+                                    metric_thresholds(check, store.locale.get())
+                                }
+                                InspectorEntry::Extra(check) => {
+                                    extra_metric_thresholds(check, store.locale.get())
+                                }
+                                InspectorEntry::Missing(_) => String::new(),
+                            })
+                        })
+                        .text_size(px(12.0))
+                        .text_color(move || theme().muted_foreground)
+                        .tabular_nums()
+                    },
+                )),
+        )
 }
 
 fn outlook_button() -> ButtonElement {
@@ -400,6 +472,37 @@ fn status_label(status: MetricStatus) -> String {
 
 fn hour_summary(hour: &ForecastHour, locale: LocaleCode) -> String {
     let status = hour_status(&hour.evaluation);
+    if !hour.evaluation.missing_data.is_empty() {
+        let fields = hour
+            .evaluation
+            .missing_data
+            .iter()
+            .map(|field| {
+                hour.evaluation
+                    .extra_checks
+                    .iter()
+                    .find(|check| check.id == *field)
+                    .map_or_else(
+                        || missing_field_label(field, locale),
+                        |check| check.label.clone(),
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "{} · {fields}",
+            localized(locale, "Data missing", "Daten fehlen", "Faltan datos")
+        );
+    }
+    if status != MetricStatus::Ok
+        && let Some(check) = hour
+            .evaluation
+            .extra_checks
+            .iter()
+            .find(|check| check.status == status)
+    {
+        return extra_metric_reading(check, locale);
+    }
     if status != MetricStatus::Ok
         && let Some(check) = hour
             .evaluation
@@ -422,6 +525,53 @@ fn hour_summary(hour: &ForecastHour, locale: LocaleCode) -> String {
     let wind = metric_label(MetricKind::WindSpeedMs, locale);
     let actual = localize_decimal(format!("{:.1}", hour.wind_speed_ms), locale);
     format!("{wind} {actual} m/s")
+}
+
+fn extra_metric_reading(check: &ExtraMetricCheck, locale: LocaleCode) -> String {
+    let label = if check.label.trim().is_empty() {
+        &check.id
+    } else {
+        &check.label
+    };
+    let Some(actual) = check.actual else {
+        return format!(
+            "{} · {label}",
+            localized(locale, "Data missing", "Daten fehlen", "Faltan datos")
+        );
+    };
+    let reading = localize_decimal(format!("{actual:.1}"), locale);
+    format!("{label} {reading} {}", check.unit)
+}
+
+fn extra_metric_thresholds(check: &ExtraMetricCheck, locale: LocaleCode) -> String {
+    let (warn_operator, limit_operator) = match check.direction {
+        ThresholdDirection::Max => ("≥", "<"),
+        ThresholdDirection::Min => ("≤", ">"),
+    };
+    let warn_label = localized(locale, "warn", "Warnung", "aviso");
+    let limit_label = localized(locale, "limit", "Grenze", "límite");
+    format!(
+        "{warn_label} {warn_operator} {} {} · {limit_label} {limit_operator} {} {}",
+        localize_decimal(format!("{:.1}", check.warn), locale),
+        check.unit,
+        localize_decimal(format!("{:.1}", check.limit), locale),
+        check.unit,
+    )
+}
+
+fn missing_field_label(field: &str, locale: LocaleCode) -> String {
+    let label = match field {
+        "wind_speed_ms" => localized(locale, "Wind", "Wind", "Viento"),
+        "wind_gust_ms" => localized(locale, "Gusts", "Böen", "Ráfagas"),
+        "lightning_probability_pct" => localized(locale, "Lightning", "Blitzgefahr", "Rayos"),
+        "precipitation_mm_h" => localized(locale, "Rain", "Regen", "Lluvia"),
+        "temperature_2m_c" => localized(locale, "Temperature", "Temperatur", "Temperatura"),
+        "relative_humidity_pct" => localized(locale, "Humidity", "Luftfeuchte", "Humedad"),
+        "visibility_m" => localized(locale, "Visibility", "Sichtweite", "Visibilidad"),
+        "snowfall_cm_h" => localized(locale, "Snowfall", "Schneefall", "Nevada"),
+        other => other,
+    };
+    label.to_owned()
 }
 
 fn metric_reading(check: &MetricCheck, locale: LocaleCode) -> String {
@@ -727,7 +877,7 @@ fn window_range(window: &TimeWindow, short: bool) -> String {
     format!("{}–{end}", window.start.format(pattern))
 }
 
-fn task_short_localized(task: TaskId, locale: LocaleCode) -> &'static str {
+fn task_short_localized(task: &TaskId, fallback_name: &str, locale: LocaleCode) -> String {
     let (de, es) = match task {
         TaskId::SiteAccess => ("Standortzugang", "Acceso al sitio"),
         TaskId::MajorCorrectiveMaintenance => ("Große Instandsetzung", "Mantenimiento mayor"),
@@ -735,8 +885,13 @@ fn task_short_localized(task: TaskId, locale: LocaleCode) -> &'static str {
         TaskId::BladeReplacement => ("Rotorblattaustausch", "Sustitución de pala"),
         TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
         TaskId::TowerNacelleInspection => ("Turminspektion", "Inspección de torre"),
+        TaskId::Custom(_) => return fallback_name.to_owned(),
     };
-    localized(locale, task.short_label(), de, es)
+    match locale {
+        LocaleCode::En => task.short_label().to_owned(),
+        LocaleCode::De => de.to_owned(),
+        LocaleCode::Es => es.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -749,6 +904,7 @@ mod tests {
 
     fn start_windows(locale: &str, mut entries: Vec<(String, String)>) -> Result<Headless, String> {
         entries.push(("hackstem.language_pref.v1".into(), locale.into()));
+        entries.push(("hackstem.weather_provider.v1".into(), "fixture".into()));
         let mut app = Headless::start(EngineConfig {
             storage: Some(MemoryStorage::new(entries)),
             environment: Environment {
@@ -814,9 +970,10 @@ mod tests {
         assert!(app.screen().matches(
             "label:Thu 03 · 08–14 · 00–06 No data · 06–12 Caution · 12–18 No-go · 18–24 Caution"
         )?);
-        assert!(app.screen().matches(
-            "label:Fri 04 · 06–20 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 Go"
-        )?);
+        assert!(
+            app.screen()
+                .matches("label:Fri 04 · 06–20 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 Go")?
+        );
         assert!(
             app.screen()
                 .matches("id:day-2026-12-09 >> text:No window")?

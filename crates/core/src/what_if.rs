@@ -26,7 +26,7 @@ where
         return Err("planned period must have positive duration".into());
     }
     let task = tasks
-        .find(intent.task)
+        .find(&intent.task)
         .ok_or_else(|| format!("unknown task: {}", intent.task.slug()))?;
     let planned = match intent.intent {
         WhatIfIntentKind::Reschedule => shift_period(
@@ -40,7 +40,7 @@ where
         _ => default_planned,
     };
     let second_task = if intent.intent == WhatIfIntentKind::ChainTasks {
-        let id = intent.second_task.ok_or("missing second_task")?;
+        let id = intent.second_task.as_ref().ok_or("missing second_task")?;
         Some(
             tasks
                 .find(id)
