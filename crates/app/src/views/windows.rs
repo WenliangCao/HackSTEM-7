@@ -805,7 +805,7 @@ fn weekly_plan_card(
                                     .text_color(move || theme().muted_foreground),
                                 ),
                         )
-                        .child(weekly_plan_why_button(store, plan)),
+                        .child(weekly_plan_why_button(store)),
                 )
                 .child(weekly_plan_crew_selector(store))
                 .child(when(
@@ -829,10 +829,7 @@ fn weekly_plan_card(
         )
 }
 
-fn weekly_plan_why_button(
-    store: AppStore,
-    plan: Memo<hackstem_core::planner::WeeklyPlan>,
-) -> ButtonElement {
+fn weekly_plan_why_button(store: AppStore) -> ButtonElement {
     button()
         .test_id("weekly-plan-why-btn")
         .min_h(px(44.0))
@@ -849,27 +846,7 @@ fn weekly_plan_why_button(
         .when(!reduce_motion(), |el| el.active(|style| style.opacity(0.8)))
         .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
         .on_press(move || {
-            let site = store.current_site().name;
-            let (crews, locale) = plan.with(|plan| (plan.crew_size, store.locale.get()));
-            let template = if crews == 1 {
-                localized(
-                    locale,
-                    "Explain this week's plan for {site} with 1 crew.",
-                    "Erkläre den Wochenplan für {site} mit 1 Team.",
-                    "Explica el plan semanal para {site} con 1 equipo.",
-                )
-            } else {
-                localized(
-                    locale,
-                    "Explain this week's plan for {site} with {crews} crews.",
-                    "Erkläre den Wochenplan für {site} mit {crews} Teams.",
-                    "Explica el plan semanal para {site} con {crews} equipos.",
-                )
-            };
-            let question = template
-                .replace("{site}", &site)
-                .replace("{crews}", &crews.to_string());
-            store.ask_copilot_from_view(question);
+            store.ask_weekly_plan_why();
         })
         .child(icon_view(Icon::Sparkles, 14.0, move || theme().primary))
         .child(

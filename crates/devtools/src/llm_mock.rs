@@ -1,6 +1,6 @@
 //! Local HTTP mock for exercising supported LLM request and response protocols.
 
-use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, Weekday};
+use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -416,8 +416,13 @@ fn response_body(
 
 fn demo_turn(request: &Value) -> MockModelTurn {
     let (system_text, latest_user, latest_tool_results) = extract_turn_context(request);
+    let locale = detect_locale(&system_text, &latest_user);
     if !latest_tool_results.is_empty() {
-        return MockModelTurn::Text(summarize_tool_results(&latest_tool_results, &latest_user));
+        return MockModelTurn::Text(summarize_tool_results(
+            &latest_tool_results,
+            &latest_user,
+            locale,
+        ));
     }
     let today = extract_today(&system_text)
         .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
@@ -431,7 +436,6 @@ fn demo_turn(request: &Value) -> MockModelTurn {
     } else {
         latest_user.to_ascii_lowercase()
     };
-    let locale = detect_locale(&system_text, &question);
     let calls = if has_any(
         &question,
         &[
@@ -514,6 +518,10 @@ fn demo_turn(request: &Value) -> MockModelTurn {
     } else if has_any(
         &question,
         &[
+            "this week's plan",
+            "this weeks plan",
+            "wochenplan",
+            "plan semanal",
             "next week",
             "nächste woche",
             "naechste woche",
@@ -742,34 +750,37 @@ fn extract_paren_id(system: &str, prefix: &str) -> Option<String> {
 }
 
 fn detect_locale(system: &str, question: &str) -> &'static str {
-    if system.contains("Respond in German")
-        || has_any(
-            question,
-            &[
-                "dienstag",
-                "mittwoch",
-                "donnerstag",
-                "welcher",
-                "bedeutet",
-                "woche",
-            ],
-        )
-    {
+    let question = question.to_lowercase();
+    if system.contains("Answer in German") || system.contains("Respond in German") {
         "de"
-    } else if system.contains("Respond in Spanish")
-        || has_any(
-            question,
-            &[
-                "miércoles",
-                "miercoles",
-                "jueves",
-                "qué",
-                "significa",
-                "semana",
-                "mañana",
-            ],
-        )
-    {
+    } else if system.contains("Answer in Spanish") || system.contains("Respond in Spanish") {
+        "es"
+    } else if system.contains("Answer in English") || system.contains("Respond in English") {
+        "en"
+    } else if has_any(
+        &question,
+        &[
+            "dienstag",
+            "mittwoch",
+            "donnerstag",
+            "welcher",
+            "bedeutet",
+            "woche",
+        ],
+    ) {
+        "de"
+    } else if has_any(
+        &question,
+        &[
+            "miércoles",
+            "miercoles",
+            "jueves",
+            "qué",
+            "significa",
+            "semana",
+            "mañana",
+        ],
+    ) {
         "es"
     } else {
         "en"
@@ -791,11 +802,40 @@ fn next_weekday_within_horizon(today: NaiveDate, target: Weekday) -> NaiveDate {
     today + ChronoDuration::days(days)
 }
 
-fn summarize_tool_results(results: &[String], _question: &str) -> String {
+fn localized_action<'a>(action: &'a str, locale: &str) -> &'a str {
+    let normalized = action.to_ascii_lowercase().replace(['_', '-'], "");
+    match (locale, normalized.as_str()) {
+        ("de", "go") => "Arbeit kann beginnen",
+        ("de", "delay" | "wait") => "Verschieben",
+        ("de", "nogo") => "Keine Freigabe",
+        ("es", "go") => "Se puede trabajar",
+        ("es", "delay" | "wait") => "Aplazar",
+        ("es", "nogo") => "No autorizado",
+        _ => action,
+    }
+}
+
+fn localized_risk<'a>(risk: &'a str, locale: &str) -> &'a str {
+    match (locale, risk.to_ascii_lowercase().as_str()) {
+        ("de", "low") => "niedrig",
+        ("de", "caution") => "Vorsicht",
+        ("de", "high") => "hoch",
+        ("es", "low") => "bajo",
+        ("es", "caution") => "precaución",
+        ("es", "high") => "alto",
+        _ => risk,
+    }
+}
+
+fn summarize_tool_results(results: &[String], _question: &str, locale: &str) -> String {
     let mut parts = Vec::new();
     for raw in results {
         let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-            parts.push(format!("Deterministic tool result: {raw}"));
+            parts.push(match locale {
+                "de" => format!("Deterministisches Werkzeugergebnis: {raw}"),
+                "es" => format!("Resultado determinista de la herramienta: {raw}"),
+                _ => format!("Deterministic tool result: {raw}"),
+            });
             continue;
         };
         if let Some(rules) = parsed.get("rules").and_then(Value::as_array) {
@@ -814,51 +854,87 @@ fn summarize_tool_results(results: &[String], _question: &str) -> String {
             }
         }
         if let Some(action) = parsed.get("action").and_then(Value::as_str) {
+            let action = localized_action(action, locale);
             let risk = parsed
                 .get("risk_level")
                 .and_then(Value::as_str)
                 .unwrap_or("Unknown");
+            let risk = localized_risk(risk, locale);
             let date = parsed.get("date").and_then(Value::as_str).unwrap_or("");
             let window = parsed
                 .get("recommended_window")
                 .and_then(|w| {
                     let s = w.get("start").and_then(Value::as_str)?;
                     let e = w.get("end").and_then(Value::as_str)?;
-                    Some(format!(" Window: {s} to {e}."))
+                    let range = format_time_range(s, e);
+                    Some(match locale {
+                        "de" => format!(" Zeitfenster: {range}."),
+                        "es" => format!(" Intervalo: {range}."),
+                        _ => format!(" Window: {range}."),
+                    })
                 })
                 .unwrap_or_default();
-            parts.push(format!(
-                "Assessment for {date}: {action} (risk: {risk}).{window}"
-            ));
+            let assessment = match locale {
+                "de" => format!("Bewertung für {date}: {action} (Risiko: {risk})."),
+                "es" => format!("Evaluación para {date}: {action} (riesgo: {risk})."),
+                _ => format!("Assessment for {date}: {action} (risk: {risk})."),
+            };
+            parts.push(format!("{assessment}{window}"));
             continue;
         }
         if let Some(windows) = parsed.get("windows").and_then(Value::as_array) {
             if let Some(earliest) = parsed.get("earliest_window").filter(|v| v.is_object()) {
                 let start = earliest.get("start").and_then(Value::as_str).unwrap_or("");
                 let end = earliest.get("end").and_then(Value::as_str).unwrap_or("");
-                parts.push(format!("Earliest safe window: {start} to {end}."));
+                let range = format_time_range(start, end);
+                parts.push(match locale {
+                    "de" => format!("Frühestes sicheres Zeitfenster: {range}."),
+                    "es" => format!("Primera ventana segura: {range}."),
+                    _ => format!("Earliest safe window: {range}."),
+                });
             } else if windows.is_empty() {
-                parts.push("No compliant work window found in the forecast range.".into());
+                parts.push(match locale {
+                    "de" => "Kein regelkonformes Arbeitsfenster im Prognosezeitraum gefunden.",
+                    "es" => "No se encontró una ventana de trabajo conforme en el periodo del pronóstico.",
+                    _ => "No compliant work window found in the forecast range.",
+                }.into());
             } else {
-                parts.push(format!("Deterministic tool result: {raw}"));
+                parts.push(match locale {
+                    "de" => format!("Deterministisches Werkzeugergebnis: {raw}"),
+                    "es" => format!("Resultado determinista de la herramienta: {raw}"),
+                    _ => format!("Deterministic tool result: {raw}"),
+                });
             }
             continue;
         }
         if let Some(scheduled) = parsed.get("scheduled").and_then(Value::as_array) {
             if scheduled.is_empty() {
-                parts.push("No tasks could be scheduled within safe windows.".into());
+                parts.push(match locale {
+                    "de" => "Innerhalb sicherer Zeitfenster konnten keine Aufgaben eingeplant werden.",
+                    "es" => "No se pudieron programar tareas dentro de ventanas seguras.",
+                    _ => "No tasks could be scheduled within safe windows.",
+                }.into());
             } else {
                 let entries: Vec<String> = scheduled
                     .iter()
                     .take(3)
                     .filter_map(|item| {
-                        let task = item.get("task").and_then(Value::as_str)?;
-                        let start = item.get("start").and_then(Value::as_str)?;
-                        let end = item.get("end").and_then(Value::as_str)?;
-                        Some(format!("{task}: {start} to {end}"))
+                        let task = item
+                            .get("task_name")
+                            .or_else(|| item.get("task"))
+                            .and_then(Value::as_str)?;
+                        let window = item.get("window").unwrap_or(item);
+                        let start = window.get("start").and_then(Value::as_str)?;
+                        let end = window.get("end").and_then(Value::as_str)?;
+                        let range = format_time_range(start, end);
+                        Some(format!("{task}: {range}"))
                     })
                     .collect();
-                parts.push(format!("Scheduled plan: {}.", entries.join("; ")));
+                parts.push(match locale {
+                    "de" => format!("Wochenplan: {}.", entries.join("; ")),
+                    "es" => format!("Plan programado: {}.", entries.join("; ")),
+                    _ => format!("Scheduled plan: {}.", entries.join("; ")),
+                });
             }
             continue;
         }
@@ -869,14 +945,23 @@ fn summarize_tool_results(results: &[String], _question: &str) -> String {
                 .get("site_name")
                 .and_then(Value::as_str)
                 .unwrap_or("site");
-            let action = best.get("action").and_then(Value::as_str).unwrap_or("Wait");
-            parts.push(format!("Best site: {name} ({action})."));
+            let action = localized_action(
+                best.get("action").and_then(Value::as_str).unwrap_or("Wait"),
+                locale,
+            );
+            parts.push(match locale {
+                "de" => format!("Bester Standort: {name} ({action})."),
+                "es" => format!("Mejor sitio: {name} ({action})."),
+                _ => format!("Best site: {name} ({action})."),
+            });
             continue;
         }
         if let Some(hours) = parsed.get("hours").and_then(Value::as_array) {
-            if let Some(first_fail) = hours
-                .iter()
-                .find(|h| h.get("verdict").and_then(Value::as_str) != Some("Go"))
+            if let Some(first_fail) = hours.iter().find(|hour| {
+                hour.get("verdict")
+                    .and_then(Value::as_str)
+                    .is_some_and(|verdict| !verdict.eq_ignore_ascii_case("go"))
+            })
             {
                 let time = first_fail
                     .get("timestamp")
@@ -886,26 +971,77 @@ fn summarize_tool_results(results: &[String], _question: &str) -> String {
                     .get("verdict")
                     .and_then(Value::as_str)
                     .unwrap_or("NoGo");
-                parts.push(format!("At {time}, hourly status is {verdict}."));
+                let verdict = localized_action(verdict, locale);
+                let time = format_datetime(time);
+                parts.push(match locale {
+                    "de" => format!("Um {time}: stündlicher Status {verdict}."),
+                    "es" => format!("A las {time}, el estado horario es {verdict}."),
+                    _ => format!("At {time}, hourly status is {verdict}."),
+                });
                 continue;
             }
             if let Some(first) = hours.first() {
                 let time = first.get("timestamp").and_then(Value::as_str).unwrap_or("");
-                parts.push(format!("Hourly conditions checked from {time}."));
+                let time = format_datetime(time);
+                parts.push(match locale {
+                    "de" => format!("Stündliche Bedingungen ab {time} geprüft."),
+                    "es" => format!("Condiciones horarias comprobadas desde {time}."),
+                    _ => format!("Hourly conditions checked from {time}."),
+                });
                 continue;
             }
         }
         if let Some(task_name) = parsed.get("name").and_then(Value::as_str)
             && let Some(h) = parsed.get("min_window_hours").and_then(Value::as_u64)
         {
-            parts.push(format!(
-                "Requirements for {task_name}: minimum window {h} h."
-            ));
+            parts.push(match locale {
+                "de" => format!("Anforderungen für {task_name}: Mindestfenster {h} Std."),
+                "es" => format!("Requisitos para {task_name}: ventana mínima de {h} h."),
+                _ => format!("Requirements for {task_name}: minimum window {h} h."),
+            });
             continue;
         }
-        parts.push(format!("Deterministic tool result: {raw}"));
+        parts.push(match locale {
+            "de" => format!("Deterministisches Werkzeugergebnis: {raw}"),
+            "es" => format!("Resultado determinista de la herramienta: {raw}"),
+            _ => format!("Deterministic tool result: {raw}"),
+        });
     }
     parts.join(" ")
+}
+
+fn date_and_time(value: &str) -> Option<(String, String)> {
+    let (date, time) =
+        if let Ok(datetime) = NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f") {
+            (datetime.date().to_string(), datetime.time())
+        } else if let Ok(datetime) = chrono::DateTime::parse_from_rfc3339(value) {
+            (datetime.date_naive().to_string(), datetime.time())
+        } else {
+            return None;
+        };
+    Some((date, time.format("%H:%M").to_string()))
+}
+
+fn format_datetime(value: &str) -> String {
+    if let Some((date, time)) = date_and_time(value) {
+        return format!("{date} {time}");
+    }
+    if let Ok(time) = NaiveTime::parse_from_str(value, "%H:%M:%S%.f") {
+        return time.format("%H:%M").to_string();
+    }
+    value.to_owned()
+}
+
+fn format_time_range(start: &str, end: &str) -> String {
+    if let (Some((start_date, start_time)), Some((end_date, end_time))) =
+        (date_and_time(start), date_and_time(end))
+    {
+        if start_date == end_date {
+            return format!("{start_date} {start_time}–{end_time}");
+        }
+        return format!("{}–{}", format_datetime(start), format_datetime(end));
+    }
+    format!("{}–{}", format_datetime(start), format_datetime(end))
 }
 
 fn tool_call(name: &str, arguments: Value) -> MockToolCall {

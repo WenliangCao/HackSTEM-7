@@ -3,10 +3,12 @@
 //! iOS passes one at launch in `FIELDSAFETY_LINK` (`SIMCTL_CHILD_FIELDSAFETY_LINK`),
 //! because `simctl openurl` shows a confirmation alert.
 
+use hackstem_core::LocaleCode;
 use hackstem_core::config::{decode_base64_flexible, parse_mwe_config, parse_tasks_config};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, WeatherProviderKind};
+use hackstem_providers::AiProtocolKind;
 
 /// What a `fieldsafety://` link asks the app to show.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -16,6 +18,18 @@ pub struct LinkTarget {
     pub sheet: Option<SheetTarget>,
     pub range_7d: Option<bool>,
     pub offline: Option<bool>,
+    pub ai: Option<AiTarget>,
+    pub locale: Option<LocaleCode>,
+    pub mock_url: Option<String>,
+    pub asks: Vec<String>,
+    pub reset: bool,
+    pub weekly_plan_why: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiTarget {
+    Offline,
+    Mock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,17 +39,13 @@ pub enum SheetTarget {
     Task,
 }
 
-/// Parses `fieldsafety://open?tab=<name>&settings=<0|1>&sheet=<none|site|task>&range=<24h|7d>&offline=<0|1>`.
-/// Unknown keys and values are ignored.
+/// Parses fieldsafety deeplinks. Query values are percent-decoded; repeated `ask` keys keep order.
 pub fn parse(url: &str) -> LinkTarget {
     let mut target = LinkTarget::default();
-    let Some((_, query)) = url.split_once('?') else {
-        return target;
-    };
-    for pair in query.split('&') {
-        match pair.split_once('=') {
-            Some(("tab", value)) => {
-                target.tab = match value {
+    for (key, value) in query_pairs(url) {
+        match key.as_str() {
+            "tab" => {
+                target.tab = match value.as_str() {
                     "decision" => Some(0),
                     "windows" => Some(1),
                     "assistant" => Some(2),
@@ -43,35 +53,54 @@ pub fn parse(url: &str) -> LinkTarget {
                     _ => None,
                 }
             }
-            Some(("settings", value)) => {
-                target.settings = match value {
+            "settings" => {
+                target.settings = match value.as_str() {
                     "1" | "true" => Some(true),
                     "0" | "false" => Some(false),
                     _ => None,
                 }
             }
-            Some(("sheet", value)) => {
-                target.sheet = match value {
+            "sheet" => {
+                target.sheet = match value.as_str() {
                     "none" | "0" => Some(SheetTarget::None),
                     "site" => Some(SheetTarget::Site),
                     "task" => Some(SheetTarget::Task),
                     _ => None,
                 }
             }
-            Some(("range", value)) => {
-                target.range_7d = match value {
+            "range" => {
+                target.range_7d = match value.as_str() {
                     "7d" | "7days" => Some(true),
                     "24h" => Some(false),
                     _ => None,
                 }
             }
-            Some(("offline", value)) => {
-                target.offline = match value {
+            "offline" => {
+                target.offline = match value.as_str() {
                     "1" | "true" => Some(true),
                     "0" | "false" => Some(false),
                     _ => None,
                 }
             }
+            "ai" => {
+                target.ai = match value.as_str() {
+                    "offline" => Some(AiTarget::Offline),
+                    "mock" => Some(AiTarget::Mock),
+                    _ => None,
+                }
+            }
+            "lang" => {
+                target.locale = match value.as_str() {
+                    "en" => Some(LocaleCode::En),
+                    "de" => Some(LocaleCode::De),
+                    "es" => Some(LocaleCode::Es),
+                    _ => None,
+                }
+            }
+            "mock_url" => target.mock_url = Some(value),
+            "ask" => target.asks.push(value),
+            "reset" => target.reset = matches!(value.as_str(), "1" | "true"),
+            "why" => target.weekly_plan_why = value == "weekly",
             _ => {}
         }
     }
@@ -97,6 +126,9 @@ fn apply(store: AppStore, url: &str) {
         return;
     }
     let target = parse(url);
+    if let Some(locale) = target.locale {
+        store.set_locale_code(locale);
+    }
     if let Some(tab) = target.tab {
         store.active_tab.set(tab);
     }
@@ -125,11 +157,54 @@ fn apply(store: AppStore, url: &str) {
             }
         }
     }
-    if let Some(seven_days) = target.range_7d {
+    if let Some(ai) = target.ai {
+        let mut config = store.configured_ai();
+        match ai {
+            AiTarget::Offline => config.protocol = AiProtocolKind::Offline,
+            AiTarget::Mock => {
+                config.protocol = AiProtocolKind::OpenAiChat;
+                let configured_url = target
+                    .mock_url
+                    .as_deref()
+                    .filter(|url| crate::net::is_loopback_http_url(url))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        std::env::var("FIELDSAFETY_LLM_MOCK_URL")
+                            .ok()
+                            .filter(|url| crate::net::is_loopback_http_url(url))
+                    })
+                    .unwrap_or_else(|| "http://127.0.0.1:8788/v1".to_owned());
+                config.base_url = configured_url.trim_end_matches('/').to_owned();
+                config.model = "llm-mock-demo".to_owned();
+                config.api_key = "mock-local-key".to_owned();
+            }
+        }
+        store.set_session_ai_config(config);
+    }
+    let offline = match target.ai {
+        Some(AiTarget::Mock) => Some(false),
+        Some(AiTarget::Offline) => target.offline,
+        None => target.offline,
+    };
+    if let Some(offline) = offline
+        && store.offline_mode.get_untracked() != offline
+    {
+        store.toggle_offline(offline);
+    }
+    if let Some(seven_days) = target.range_7d
+        && store.windows_range_7d.get_untracked() != seven_days
+    {
         store.set_windows_range_7d(seven_days);
     }
-    if let Some(offline) = target.offline {
-        store.toggle_offline(offline);
+    if target.reset {
+        store.reset_copilot_conversation();
+    }
+    if target.weekly_plan_why {
+        store.ask_weekly_plan_why();
+    }
+    if !target.asks.is_empty() {
+        store.active_tab.set(2);
+        store.ask_deeplink_questions(target.asks);
     }
 }
 
@@ -183,13 +258,17 @@ fn decode_text(encoded: &str) -> Result<String, String> {
 }
 
 fn query_values(url: &str) -> std::collections::HashMap<String, String> {
+    query_pairs(url).into_iter().collect()
+}
+
+fn query_pairs(url: &str) -> Vec<(String, String)> {
     let Some((_, query)) = url.split_once('?') else {
-        return std::collections::HashMap::new();
+        return Vec::new();
     };
     query
         .split('&')
         .filter_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             Some((percent_decode(key)?, percent_decode(value)?))
         })
         .collect()
@@ -232,10 +311,15 @@ mod tests {
     use super::*;
     use crate::state::{AppStore, embedded_translations};
     use crate::ui::theme::embedded_theme_tokens;
+    use crate::views::assistant::assistant_view;
     use crate::views::decision::task_picker_sheet;
     use nsh_base::button;
+    use nsh_core::platform::{HttpBody, Os};
     use nsh_engine::{EngineConfig, Environment, Root};
-    use nsh_testing::{Headless, MemoryStorage};
+    use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute};
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn parses_tab_and_settings() {
@@ -257,8 +341,26 @@ mod tests {
                 sheet: Some(SheetTarget::Site),
                 range_7d: Some(true),
                 offline: Some(true),
+                ..LinkTarget::default()
             }
         );
+    }
+
+    #[test]
+    fn parses_supported_language_overrides() {
+        assert_eq!(
+            parse("fieldsafety://open?lang=en").locale,
+            Some(LocaleCode::En)
+        );
+        assert_eq!(
+            parse("fieldsafety://open?lang=de").locale,
+            Some(LocaleCode::De)
+        );
+        assert_eq!(
+            parse("fieldsafety://open?lang=es").locale,
+            Some(LocaleCode::Es)
+        );
+        assert_eq!(parse("fieldsafety://open?lang=fr").locale, None);
     }
 
     #[test]
@@ -268,6 +370,25 @@ mod tests {
             parse("fieldsafety://open?tab=nope&x=1"),
             LinkTarget::default()
         );
+    }
+
+    #[test]
+    fn parses_encoded_multilingual_questions_in_order() {
+        let target = parse(
+            "fieldsafety://open?tab=assistant&ai=mock&reset=1&mock_url=http%3A%2F%2Flocalhost%3A8788%2Fv1&ask=Can+I+move+this+task%3F&ask=%E9%82%A3%E5%91%A8%E5%9B%9B%E5%91%A2%EF%BC%9F",
+        );
+        assert_eq!(target.tab, Some(2));
+        assert_eq!(target.ai, Some(AiTarget::Mock));
+        assert!(target.reset);
+        assert_eq!(target.mock_url.as_deref(), Some("http://localhost:8788/v1"));
+        assert_eq!(target.asks, ["Can I move this task?", "那周四呢？"]);
+    }
+
+    #[test]
+    fn parses_ai_offline_and_weekly_plan_entry() {
+        let target = parse("fieldsafety://open?ai=offline&why=weekly");
+        assert_eq!(target.ai, Some(AiTarget::Offline));
+        assert!(target.weekly_plan_why);
     }
 
     #[test]
@@ -331,6 +452,285 @@ mod tests {
             .child(text(store.config_import_status).test_id("import-status"))
             .child(text(move || store.task_id.get().slug().to_owned()).test_id("active-task"))
             .child(task_picker_sheet())
+    }
+
+    #[component]
+    fn AssistantDeepLinkHarness() -> impl IntoElement {
+        let store = AppStore::new();
+        store.push_chat_with_tools(
+            true,
+            "Old conversation".to_owned(),
+            "User".into(),
+            None,
+            Vec::new(),
+            None,
+        );
+        provide_context(store);
+        let offline_link = "fieldsafety://open?tab=assistant&offline=0&ai=offline&reset=1&ask=Can+I+move+this+task+from+Tuesday+to+Wednesday%3F".to_owned();
+        let mock_followup_link = "fieldsafety://open?tab=assistant&offline=0&ai=mock&reset=1&mock_url=http%3A%2F%2F127.0.0.1%3A8788%2Fv1&ask=Can%20I%20move%20this%20task%20from%20Tuesday%20to%20Wednesday%3F&ask=What%20about%20Thursday%3F".to_owned();
+        let weekly_why_link = "fieldsafety://open?offline=0&ai=mock&reset=1&mock_url=http%3A%2F%2F127.0.0.1%3A8788%2Fv1&why=weekly".to_owned();
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("launch-offline-ask")
+                    .on_press(move || apply(store, &offline_link))
+                    .child(text("Offline ask")),
+            )
+            .child(
+                button()
+                    .test_id("launch-mock-followup")
+                    .on_press(move || apply(store, &mock_followup_link))
+                    .child(text("Mock follow-up")),
+            )
+            .child(
+                button()
+                    .test_id("launch-weekly-why")
+                    .on_press(move || apply(store, &weekly_why_link))
+                    .child(text("Weekly why")),
+            )
+            .child(
+                text(move || format!("{:?}", store.ai_config.with(|config| config.protocol)))
+                    .test_id("active-ai-protocol"),
+            )
+            .child(
+                text(move || format!("{:?}:{}", store.role.get(), store.windows_range_7d.get()))
+                    .test_id("active-role-range"),
+            )
+            .child(assistant_view())
+    }
+
+    #[component]
+    fn LocaleDeepLinkHarness() -> impl IntoElement {
+        let store = AppStore::new();
+        provide_context(store);
+        view()
+            .child(
+                button()
+                    .test_id("locale-en")
+                    .on_press(move || apply(store, "fieldsafety://open?lang=en"))
+                    .child(text("English")),
+            )
+            .child(
+                button()
+                    .test_id("locale-de")
+                    .on_press(move || apply(store, "fieldsafety://open?lang=de"))
+                    .child(text("Deutsch")),
+            )
+            .child(
+                button()
+                    .test_id("locale-es")
+                    .on_press(move || apply(store, "fieldsafety://open?lang=es"))
+                    .child(text("Español")),
+            )
+            .child(text(move || store.locale.get().as_str().to_owned()).test_id("locale-code"))
+    }
+
+    #[test]
+    fn language_deeplinks_update_the_app_locale() -> Result<(), String> {
+        let root = Root::of::<LocaleDeepLinkHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut app = Headless::start(EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                reduce_motion: true,
+                ..Environment::default()
+            },
+            storage: Some(MemoryStorage::new([])),
+            ..EngineConfig::new(root)
+        })
+        .map_err(|error| error.to_string())?;
+        app.first_render()?;
+
+        for (button_id, expected_locale) in [
+            ("locale-en", "en"),
+            ("locale-de", "de"),
+            ("locale-es", "es"),
+        ] {
+            app.press(&format!("id:{button_id}"))?;
+            app.wait_for("id:locale-code")?;
+            assert!(
+                app.screen().texts().contains(&expected_locale),
+                "expected locale {expected_locale}, got {:?}",
+                app.screen().texts()
+            );
+        }
+        Ok(())
+    }
+
+    fn copilot_stub_network(tool_name: &'static str) -> (Arc<StubNetwork>, Arc<Mutex<Vec<Value>>>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let request_count = Arc::clone(&count);
+        let captured_requests = Arc::clone(&requests);
+        let route = StubRoute::Handler(Arc::new(move |request, reply| {
+            let body = match &request.body {
+                HttpBody::Bytes(bytes) => {
+                    serde_json::from_slice::<Value>(bytes).expect("mock Copilot request is JSON")
+                }
+                _ => panic!("mock Copilot request has a byte body"),
+            };
+            captured_requests
+                .lock()
+                .expect("captured request mutex")
+                .push(body);
+            let index = request_count.fetch_add(1, Ordering::SeqCst);
+            let response_body = if index.is_multiple_of(2) {
+                let arguments = if tool_name == "plan_week" {
+                    json!({
+                        "tasks": ["crane_operation"],
+                        "site": "hardegsen",
+                        "crew_size": 1,
+                        "from_date": "2026-12-03",
+                        "days": 7
+                    })
+                } else {
+                    json!({
+                        "task": "blade_delamination_repair",
+                        "site": "hardegsen",
+                        "date": "2026-12-04",
+                        "start": 8,
+                        "end": 16
+                    })
+                };
+                json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": format!("call_{index}"),
+                                "type": "function",
+                                "function": {
+                                    "name": tool_name,
+                                    "arguments": arguments.to_string()
+                                }
+                            }]
+                        }
+                    }]
+                })
+            } else if tool_name == "plan_week" {
+                json!({"choices": [{"message": {"content": "Plan checked against deterministic schedule."}}]})
+            } else {
+                json!({"choices": [{"message": {"content": format!("Grounded answer {}.", index / 2 + 1)}}]})
+            };
+            let mut response = StubResponse::default();
+            response.status = 200;
+            response.body = response_body.to_string().into_bytes();
+            reply.send(response);
+        }));
+        let network = Arc::new(StubNetwork::new([(
+            "POST http://127.0.0.1:8788/v1/chat/completions".to_owned(),
+            route,
+        )]));
+        (network, requests)
+    }
+
+    const AI_CONFIG_KEY: &str = "hackstem.ai_config.v1";
+    const SAVED_AI_CONFIG: &str = r#"{"protocol":"gemini","base_url":"https://example.invalid","api_key":"","model":"saved-model","timeout_secs":20}"#;
+
+    fn assistant_deeplink_storage() -> Arc<MemoryStorage> {
+        MemoryStorage::new([(AI_CONFIG_KEY.into(), SAVED_AI_CONFIG.into())])
+    }
+
+    fn start_assistant_deeplink_test(
+        network: Arc<StubNetwork>,
+        storage: Arc<MemoryStorage>,
+    ) -> Result<Headless, String> {
+        let root = Root::of::<AssistantDeepLinkHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut app = Headless::start(EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                reduce_motion: true,
+                ..Environment::default()
+            },
+            network: Some(network),
+            storage: Some(storage),
+            ..EngineConfig::new(root)
+        })
+        .map_err(|error| error.to_string())?;
+        app.first_render()?;
+        Ok(app)
+    }
+
+    #[test]
+    fn offline_question_deeplink_resets_conversation_and_uses_offline_advisor() -> Result<(), String>
+    {
+        let storage = assistant_deeplink_storage();
+        let mut app =
+            start_assistant_deeplink_test(Arc::new(StubNetwork::default()), storage.clone())?;
+        assert!(app.shows("Gemini"));
+        app.press("id:launch-offline-ask")?;
+        app.wait_for("id:tool-card-offline_assess_task_1-0")?;
+        assert!(!app.shows("Old conversation"));
+        assert!(app.shows("Offline advisor"));
+        assert!(app.shows("Can I move this task from Tuesday to Wednesday?"));
+        assert!(app.shows("Offline"));
+        assert_eq!(storage.entries()[AI_CONFIG_KEY], SAVED_AI_CONFIG);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_mock_asks_wait_for_history_before_followup() -> Result<(), String> {
+        let (network, requests) = copilot_stub_network("assess_task");
+        let storage = assistant_deeplink_storage();
+        let mut app = start_assistant_deeplink_test(network, storage.clone())?;
+        assert!(app.shows("Gemini"));
+        app.press("id:launch-mock-followup")?;
+        app.wait_for("Grounded answer 2.")?;
+        assert!(!app.shows("Old conversation"));
+        assert!(app.shows("OpenAiChat"));
+        assert_eq!(storage.entries()[AI_CONFIG_KEY], SAVED_AI_CONFIG);
+        let requests = requests.lock().map_err(|error| error.to_string())?;
+        assert_eq!(requests.len(), 4);
+        let second_turn = requests[2]["messages"]
+            .as_array()
+            .ok_or("second turn messages missing")?;
+        assert!(second_turn.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"].as_str().is_some_and(|content| {
+                    content.contains("Can I move this task from Tuesday to Wednesday?")
+                })
+        }));
+        assert!(second_turn.iter().any(|message| {
+            message["role"] == "assistant" && message["content"] == "Grounded answer 1."
+        }));
+        assert!(second_turn.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("What about Thursday?"))
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn weekly_why_deeplink_uses_the_copilot_plan_week_tool() -> Result<(), String> {
+        let (network, requests) = copilot_stub_network("plan_week");
+        let mut app = start_assistant_deeplink_test(network, MemoryStorage::new([]))?;
+        app.press("id:launch-weekly-why")?;
+        app.wait_for("Plan checked against deterministic schedule.")?;
+        app.wait_for("Weekly crew plan")?;
+        assert!(app.shows("Explain this week's plan for Hardegsen Wind Farm with 1 crew."));
+        assert!(app.shows("SiteManager:true"));
+        assert!(app.shows("llm-mock-demo"));
+        assert!(!app.shows("Unverified response replaced"));
+        let requests = requests.lock().map_err(|error| error.to_string())?;
+        let copilot_requests: Vec<_> = requests
+            .iter()
+            .filter(|request| request["tools"].is_array())
+            .collect();
+        assert_eq!(copilot_requests.len(), 2);
+        assert_eq!(copilot_requests[0]["messages"][1]["role"], "user");
+        assert!(
+            copilot_requests[0]["messages"][1]["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("Explain this week's plan"))
+        );
+        Ok(())
     }
 
     #[test]

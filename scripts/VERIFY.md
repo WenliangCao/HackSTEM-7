@@ -7,21 +7,28 @@ Everything goes through the private GitHub repo `origin`.
 
 `scripts/verify.sh ios|android [--no-build]` does five things:
 - builds the app;
+- starts the local `llm-mock` and waits for `GET /health`;
 - boots iPhone 18 Pro (iOS) or an emulator (Android);
 - opens each tab (decision, windows, assistant, alerts) plus the settings sheet;
-- takes a screenshot of each, in both light and dark appearance;
+- takes the baseline screenshots and four Copilot acceptance screenshots in both light and dark appearance;
 - writes the output to `verify/<short-sha>/<platform>/`.
 
 The output contains:
 
-- `light-*.png`, `dark-*.png`: 18 screenshots (9 screens × light/dark: decision, windows, windows-7d, assistant, alerts, settings, site-sheet, task-sheet, offline).
+- `light-*.png`, `dark-*.png`: 26 screenshots (13 screens × light/dark).
+  - Baseline: `decision`, `windows`, `windows-7d`, `assistant`, `alerts`, `settings`, `site-sheet`, `task-sheet`, `offline`.
+  - Copilot: `assistant-offline-move`, `assistant-mock-tool`, `assistant-mock-followup`, `assistant-weekly-why`.
+  - The four Copilot links cover the Tuesday-to-Wednesday offline answer, an `llm-mock` answer with a tool card, the Thursday follow-up after the first turn, and the weekly-plan Why route through `plan_week`.
 - `metrics.json`: device, OS, build seconds, artifact bytes, launch ms, `memory_footprint_mb`.
   - **Memory methodology (`memory_footprint_mb`)**:
     - **iOS**: `phys_footprint` in MB via `footprint -f bytes --noCategories -p <pid>` (dirty + compressed app footprint, excluding shared system libraries).
     - **Android**: `TOTAL PSS` in MB via `dumpsys meminfo <bundle_id>` (proportional share of shared libraries).
 - `build.log`.
+- `llm-mock.log`: local development server output. It uses only the public placeholder key configured by the app; no real API key is read or logged.
 
-Screens are reached through `fieldsafety://open?tab=<name>&settings=<0|1>` (`crates/app/src/deeplink.rs`). On iOS the link arrives at launch as `FIELDSAFETY_LINK`; on Android it arrives as a VIEW intent. Keep this module and the `schemes` entry in `crates/app/nsh.json` when refactoring.
+Screens are reached through `fieldsafety://open?tab=<name>&settings=<0|1>` (`crates/app/src/deeplink.rs`). Assistant scenarios use `ai=offline|mock`, `reset=1`, and one or more ordered `ask=` parameters; `why=weekly` calls the same store entry point as the weekly-plan Why button. On iOS each link arrives at launch as `FIELDSAFETY_LINK`; on Android it arrives as a VIEW intent. Keep this module and the `schemes` entry in `crates/app/nsh.json` when refactoring.
+
+The mock defaults to `http://127.0.0.1:8788/v1`. Set `LLM_MOCK_PORT` to select another port, or set `FIELDSAFETY_LLM_MOCK_URL` to a loopback OpenAI base URL with an explicit port. `AI_SETTLE_SECONDS` controls how long assistant screenshots wait for tool calls and answers (default 6 seconds). iOS simulators share host loopback. The local Android branch sets `adb reverse`; the remote Oracle branch opens a temporary SSH reverse tunnel and runs `adb reverse` inside the remote container. Both Android paths stop before creating a reverse when that local TCP port already appears in the device's reverse list, leaving the existing mapping intact. A mapping created by this script is removed on exit, and the mock is stopped.
 
 `verify/` is git-ignored on working branches. Results travel on separate `verify/<sha>` branches.
 
@@ -51,7 +58,7 @@ If the device is not named "iPhone 18 Pro" on Devin's machine, add `IOS_DEVICE="
 
 ## Android: Oracle server (redroid ARM64 container, preferred)
 
-The Oracle ARM64 server (`ssh oracle`) runs a native Android 15 (`arm64-v8a`, 1080×2400 @ 420dpi) Docker container (`hackstem-android`, bound to `127.0.0.1:5555`). Local Mac only cross-compiles the APK (no local emulator) and sends it over SSH:
+The Oracle ARM64 server (`ssh oracle`) runs a native Android 15 (`arm64-v8a`, 1080×2400 @ 420dpi) Docker container (`hackstem-android`, bound to `127.0.0.1:5555`). Local Mac cross-compiles the APK, runs `llm-mock`, and sends it over SSH. The screenshot session forwards the mock port with SSH `-R`, then uses `adb reverse` so the remote app's loopback reaches the local mock:
 
 ```bash
 ANDROID_REMOTE=oracle scripts/verify.sh android

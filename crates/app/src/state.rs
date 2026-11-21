@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::agent::{
@@ -240,10 +240,28 @@ pub struct AppStore {
     running_ai: Stored<Option<Spawned<()>>>,
     running_alert_polish: Stored<Option<Spawned<()>>>,
     copilot_history: Stored<AgentConversation>,
+    pending_deeplink_asks: Stored<VecDeque<String>>,
+    copilot_generation: Stored<u64>,
 }
 
 pub fn app_store() -> AppStore {
     use_context::<AppStore>().expect("App root must provide AppStore")
+}
+
+fn default_ai_config(app_config: &AppConfig) -> AiConfig {
+    AiConfig {
+        protocol: match app_config.ai.protocol.as_str() {
+            "openai_chat" => AiProtocolKind::OpenAiChat,
+            "openai_responses" => AiProtocolKind::OpenAiResponses,
+            "anthropic" => AiProtocolKind::Anthropic,
+            "gemini" => AiProtocolKind::Gemini,
+            _ => AiProtocolKind::Offline,
+        },
+        base_url: app_config.ai.base_url.clone(),
+        api_key: app_config.ai.api_key.clone(),
+        model: app_config.ai.model.clone(),
+        timeout_secs: app_config.ai.timeout_secs,
+    }
 }
 
 impl AppStore {
@@ -290,20 +308,7 @@ impl AppStore {
             .map(|raw| WeatherProviderKind::parse(&raw))
             .unwrap_or_else(|| WeatherProviderKind::parse(&app_config.default_weather_provider));
 
-        let default_ai = AiConfig {
-            protocol: match app_config.ai.protocol.as_str() {
-                "openai_chat" => AiProtocolKind::OpenAiChat,
-                "openai_responses" => AiProtocolKind::OpenAiResponses,
-                "anthropic" => AiProtocolKind::Anthropic,
-                "gemini" => AiProtocolKind::Gemini,
-                _ => AiProtocolKind::Offline,
-            },
-            base_url: app_config.ai.base_url.clone(),
-            api_key: app_config.ai.api_key.clone(),
-            model: app_config.ai.model.clone(),
-            timeout_secs: app_config.ai.timeout_secs,
-        };
-        let initial_ai = store::load_ai_config().unwrap_or(default_ai);
+        let initial_ai = store::load_ai_config().unwrap_or_else(|| default_ai_config(&app_config));
 
         let (initial_forecast, initial_source) = match store::load_forecast(&initial_site.id) {
             Some(cached) => {
@@ -423,6 +428,8 @@ impl AppStore {
             running_ai: stored(None),
             running_alert_polish: stored(None),
             copilot_history: stored(AgentConversation::new()),
+            pending_deeplink_asks: stored(VecDeque::new()),
+            copilot_generation: stored(0),
         };
         set_locale(Locale::parse(initial_locale.as_str()));
         effect(move || {
@@ -701,10 +708,23 @@ impl AppStore {
     }
 
     pub fn update_ai_config(&self, config: AiConfig) {
-        self.ai_config.set(config.clone());
-        store::save_ai_config(&config);
-        self.ai_test_status.set(SharedString::from(""));
+        self.set_ai_config(config);
         self.refresh_ai_explanation();
+    }
+
+    pub fn set_ai_config(&self, config: AiConfig) {
+        store::save_ai_config(&config);
+        self.set_session_ai_config(config);
+    }
+
+    pub(crate) fn configured_ai(&self) -> AiConfig {
+        store::load_ai_config()
+            .unwrap_or_else(|| self.app_config.with(|app| default_ai_config(app)))
+    }
+
+    pub fn set_session_ai_config(&self, config: AiConfig) {
+        self.ai_config.set(config);
+        self.ai_test_status.set(SharedString::from(""));
     }
 
     pub fn update_mwe_config(&self, config: MyWeatherEnergyConfig) {
@@ -1105,6 +1125,65 @@ impl AppStore {
         self.ask_what_if_freeform(question);
     }
 
+    pub fn ask_weekly_plan_why(&self) {
+        if self.role.get_untracked() != Role::SiteManager {
+            self.select_role(Role::SiteManager);
+        } else if !self.windows_range_7d.get_untracked() {
+            self.set_windows_range_7d(true);
+        }
+        self.active_tab.set(2);
+        let site = self.current_site_untracked().name;
+        let crews = self.weekly_plan_crew_size.get_untracked();
+        let question = match (self.locale.get_untracked(), crews) {
+            (LocaleCode::En, 1) => format!("Explain this week's plan for {site} with 1 crew."),
+            (LocaleCode::En, _) => {
+                format!("Explain this week's plan for {site} with {crews} crews.")
+            }
+            (LocaleCode::De, 1) => format!("Erkläre den Wochenplan für {site} mit 1 Team."),
+            (LocaleCode::De, _) => {
+                format!("Erkläre den Wochenplan für {site} mit {crews} Teams.")
+            }
+            (LocaleCode::Es, 1) => format!("Explica el plan semanal para {site} con 1 equipo."),
+            (LocaleCode::Es, _) => {
+                format!("Explica el plan semanal para {site} con {crews} equipos.")
+            }
+        };
+        self.ask_what_if_freeform(question);
+    }
+
+    pub fn reset_copilot_conversation(&self) {
+        self.copilot_generation.with(|generation| *generation += 1);
+        self.chat_messages.set(Vec::new());
+        self.copilot_history
+            .with(|history| *history = AgentConversation::new());
+        self.pending_deeplink_asks.with(|pending| pending.clear());
+        self.loading_ai.set(false);
+    }
+
+    pub fn ask_deeplink_questions(&self, questions: Vec<String>) {
+        self.pending_deeplink_asks.with(|pending| {
+            pending.extend(
+                questions
+                    .into_iter()
+                    .map(|question| question.trim().to_owned())
+                    .filter(|question| !question.is_empty()),
+            );
+        });
+        self.run_next_deeplink_question();
+    }
+
+    fn run_next_deeplink_question(&self) {
+        if self.loading_ai.get_untracked() {
+            return;
+        }
+        let next = self
+            .pending_deeplink_asks
+            .with(|pending| pending.pop_front());
+        if let Some(question) = next {
+            self.ask_what_if_freeform(question);
+        }
+    }
+
     fn build_forecasts_map(&self) -> BTreeMap<String, ForecastSeries> {
         let mut map = BTreeMap::new();
         let current_forecast = self.forecast.get_untracked();
@@ -1166,9 +1245,13 @@ impl AppStore {
             .into_iter()
             .collect();
         let history_snapshot = store.copilot_history.with(|history| history.clone());
+        let generation = store.copilot_generation.with(|generation| *generation);
 
         let recorded_question = trimmed.clone();
         let deliver_reply = move |reply: CopilotReply, is_degraded_from_cloud: bool| {
+            if store.copilot_generation.with(|current| *current) != generation {
+                return;
+            }
             store.copilot_history.with(|history| {
                 history.record_turn(ConversationTurn {
                     user_question: recorded_question.clone(),
@@ -1231,11 +1314,13 @@ impl AppStore {
         if store.offline_mode.get_untracked() || cfg.protocol == AiProtocolKind::Offline {
             let reply = run_offline();
             deliver_reply(reply, false);
+            store.run_next_deeplink_question();
             return;
         }
         let Some(proto) = protocol_for(cfg.protocol) else {
             let reply = run_offline();
             deliver_reply(reply, false);
+            store.run_next_deeplink_question();
             return;
         };
 
@@ -1374,8 +1459,11 @@ impl AppStore {
                     }
                 }
             };
-            store.loading_ai.set(false);
-            deliver_reply(final_reply, true);
+            if store.copilot_generation.with(|current| *current) == generation {
+                store.loading_ai.set(false);
+                deliver_reply(final_reply, true);
+            }
+            store.run_next_deeplink_question();
         });
     }
 

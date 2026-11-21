@@ -14,6 +14,18 @@ use crate::ui::theme::{
 
 pub fn assistant_view() -> impl IntoElement {
     let store = app_store();
+    let conversation_ref = element_ref();
+    effect(move || {
+        let has_messages = store.chat_messages.with(|messages| !messages.is_empty());
+        let loading = store.loading_ai.get();
+        if has_messages || loading {
+            let animated = !reduce_motion();
+            spawn(async move {
+                timer(std::time::Duration::from_millis(100)).await;
+                conversation_ref.scroll_to_end(animated);
+            });
+        }
+    });
     let draft = signal(String::new());
     let submit = move || {
         let question = draft.get_untracked().trim().to_owned();
@@ -69,6 +81,7 @@ pub fn assistant_view() -> impl IntoElement {
         )
         .child(
             scroll()
+                .element_ref(&conversation_ref)
                 .flex_1()
                 .min_h(px(0.0))
                 .test_id("assistant-conversation")
@@ -216,7 +229,7 @@ fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
         )
         .child(
             view()
-                .flex_shrink(1.0)
+                .flex_1()
                 .min_w(px(0.0))
                 .px(px(14.0))
                 .py(px(10.0))
@@ -245,6 +258,8 @@ fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
                 .child(
                     text(move || message.with(|message| message.text.clone()))
                         .test_id(&format!("assistant-msg-text-{message_id}"))
+                        .w(percentage(1.0))
+                        .min_w(px(0.0))
                         .text_size(px(15.0))
                         .text_color(move || theme().foreground)
                         .tabular_nums(),
