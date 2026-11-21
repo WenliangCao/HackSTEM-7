@@ -1,10 +1,17 @@
-use nsh_base::{ButtonElement, Input, SwitchElement, button, input, switch, theme};
+use std::collections::BTreeSet;
+
+use hackstem_core::Action;
+use nsh_base::{
+    ButtonElement, Input, SwitchElement, TextViewPart, TextViewParts, button, collapsible, input,
+    switch, text_view, theme,
+};
 use nsh_core::prelude::*;
 
+use crate::ui::icons::{Icon, dynamic_icon_tile, icon_view};
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
 use crate::ui::theme::{
     SemanticTone, grabber_color, primary_button_bg, primary_button_fg, switch_thumb,
-    switch_track_off,
+    switch_track_off, text_subtle,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +71,25 @@ pub fn prompt_button(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
+    prompt_button_with_layout(label, test_id, disabled, on_press, false)
+}
+
+pub fn prompt_chip_button(
+    label: impl Fn() -> SharedString + Copy + 'static,
+    test_id: &'static str,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    prompt_button_with_layout(label, test_id, disabled, on_press, true)
+}
+
+fn prompt_button_with_layout(
+    label: impl Fn() -> SharedString + Copy + 'static,
+    test_id: &'static str,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    compact: bool,
+) -> ButtonElement {
     button()
         .test_id(test_id)
         .accessibility_label(move || Some(label()))
@@ -75,6 +101,10 @@ pub fn prompt_button(
         .py_2()
         .justify_center()
         .rounded(move || theme().radius)
+        .when(compact, |button| button.max_w(px(280.0)).rounded_full())
+        .border_curve(BorderCurve::Continuous)
+        .border_1()
+        .border_color(move || theme().border)
         .bg(move || theme().card)
         .transition_transform()
         .duration(FAST_MS)
@@ -87,7 +117,8 @@ pub fn prompt_button(
         .child(
             text(label)
                 .min_w(px(0.0))
-                .text_base()
+                .when(!compact, |text| text.text_base())
+                .when(compact, |text| text.text_sm().max_w(px(256.0)).truncate())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().card_foreground),
         )
@@ -214,16 +245,438 @@ pub fn status_badge(
     label: impl IntoReactive<SharedString>,
     tone: impl Fn() -> SemanticTone + Copy + 'static,
 ) -> View {
+    badge_root(tone).child(badge_label(label, tone))
+}
+
+pub fn status_badge_with_icon(
+    label: impl IntoReactive<SharedString>,
+    icon: impl Fn() -> crate::ui::icons::Icon + Copy + 'static,
+    tone: impl Fn() -> SemanticTone + Copy + 'static,
+) -> View {
+    badge_root(tone)
+        .child(crate::ui::icons::dynamic_icon_view(icon, 12.0, move || {
+            tone().on_surface
+        }))
+        .child(badge_label(label, tone))
+}
+
+fn badge_root(tone: impl Fn() -> SemanticTone + Copy + 'static) -> View {
     view()
-        .px_3()
+        .min_h(px(26.0))
+        .px(px(10.0))
         .py_1()
-        .rounded_full()
+        .gap_1()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(13.0))
+        .border_curve(BorderCurve::Continuous)
+        .border_1()
+        .border_color(move || tone().on_surface.opacity(0.14))
         .bg(move || tone().surface)
+}
+
+fn badge_label(
+    label: impl IntoReactive<SharedString>,
+    tone: impl Fn() -> SemanticTone + Copy + 'static,
+) -> Text {
+    text(label)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(move || tone().on_surface)
+}
+
+pub fn assistant_empty_state(message: impl IntoReactive<SharedString>) -> View {
+    view()
+        .p_6()
+        .gap_3()
+        .items_center()
+        .justify_center()
+        .child(crate::ui::icons::icon_tile(
+            crate::ui::icons::Icon::Sparkles,
+            22.0,
+            44.0,
+            13.0,
+            move || theme().card,
+            move || theme().primary,
+        ))
+        .child(
+            text(message)
+                .text_sm()
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+pub fn assistant_title(label: impl IntoReactive<SharedString>) -> Text {
+    text(label).text_lg().font_weight(FontWeight::BOLD)
+}
+
+pub fn assistant_context_caption(label: impl IntoReactive<SharedString>) -> Text {
+    text(label)
+        .test_id("assistant-context-caption")
+        .truncate()
+        .text_size(px(13.0))
+        .text_color(move || theme().muted_foreground)
+}
+
+pub fn assistant_loading(label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .test_id("assistant-loading")
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(assistant_spinner(14.0))
         .child(
             text(label)
+                .text_sm()
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+pub fn assistant_reply_header(
+    message_id: u64,
+    source: impl Fn() -> SharedString + Copy + 'static,
+    verdict: impl Fn() -> Option<Action> + Copy + 'static,
+    tone: impl Fn() -> SemanticTone + Copy + 'static,
+) -> View {
+    view()
+        .test_id(&format!("assistant-msg-header-{message_id}"))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(26.0))
+        .child(crate::ui::icons::icon_tile(
+            Icon::Sparkles,
+            14.0,
+            26.0,
+            8.0,
+            move || theme().card,
+            move || theme().primary,
+        ))
+        .child(
+            text(source)
+                .test_id(&format!("assistant-msg-source-{message_id}"))
+                .flex_1()
+                .min_w(px(0.0))
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || tone().on_surface),
+                .text_color(move || theme().muted_foreground)
+                .truncate(),
+        )
+        .child(when(
+            move || verdict().is_some(),
+            move || {
+                status_badge_with_icon(
+                    move || match verdict() {
+                        Some(Action::Go) => t!("action_go"),
+                        Some(Action::Delay) => t!("action_delay"),
+                        Some(Action::NoGo) => t!("action_nogo"),
+                        None => String::new(),
+                    },
+                    move || match verdict() {
+                        Some(Action::Go) => Icon::CircleCheck,
+                        Some(Action::Delay) => Icon::Hourglass,
+                        Some(Action::NoGo) => Icon::OctagonX,
+                        None => Icon::Sparkles,
+                    },
+                    tone,
+                )
+            },
+        ))
+}
+
+pub fn user_message_bubble(message: impl IntoReactive<SharedString>) -> View {
+    view()
+        .max_w(percentage(0.84))
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(20.0))
+        .rounded_br(px(6.0))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            text(message)
+                .select_text()
+                .text_size(px(15.0))
+                .line_height(px(21.0))
+                .text_color(move || theme().foreground)
+                .tabular_nums(),
+        )
+}
+
+pub fn assistant_fallback_notice(message_id: u64, label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .test_id(&format!("assistant-fallback-notice-{message_id}"))
+        .max_w(percentage(0.94))
+        .min_h(px(44.0))
+        .px_3()
+        .py_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(14.0))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || theme().muted)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(icon_view(Icon::WifiOff, 18.0, text_subtle))
+        .child(
+            text(label)
+                .flex_1()
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground)
+                .tabular_nums(),
+        )
+}
+
+pub fn assistant_spinner(size: f32) -> View {
+    view()
+        .size(px(size))
+        .rounded(px(size / 2.0))
+        .border_2()
+        .border_color(move || theme().border)
+        .border_t_color(move || theme().primary)
+        .when(!reduce_motion(), |spinner| {
+            spinner.animation(KeyframeAnimation::new(Keyframes::Spin).duration(800.0))
+        })
+}
+
+pub fn composer_input(placeholder: impl IntoReactive<String>, value: Signal<String>) -> Input {
+    input()
+        .value(move || value.get())
+        .on_change(move |next: &str| value.set(next.to_owned()))
+        .placeholder(placeholder)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().primary))
+        .min_h(px(48.0))
+        .min_w(px(0.0))
+        .flex_1()
+        .px_2()
+        .text_base()
+        .text_color(move || theme().foreground)
+        .bg(move || theme().card)
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
+}
+
+pub fn composer_bar(input: impl IntoElement, send_button: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap_2()
+        .p(px(6.0))
+        .rounded(px(24.0))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(input)
+        .child(send_button)
+}
+
+pub fn composer_send_button(
+    label: impl Fn() -> SharedString + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .test_id("assistant-send-btn")
+        .accessibility_label(move || Some(label()))
+        .disabled(disabled)
+        .min_h(px(48.0))
+        .px_4()
+        .py_2()
+        .gap_2()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(22.0))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || {
+            if disabled() {
+                theme().muted
+            } else {
+                primary_button_bg()
+            }
+        })
+        .transition_colors()
+        .duration(FAST_MS)
+        .hover(|style| style.opacity(0.92))
+        .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
+        .when(reduce_motion(), |el| el.active(|s| s.opacity(0.8)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .on_press(on_press)
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || {
+                    if disabled() {
+                        text_subtle()
+                    } else {
+                        primary_button_fg()
+                    }
+                }),
+        )
+        .child(icon_view(Icon::Send, 16.0, move || {
+            if disabled() {
+                text_subtle()
+            } else {
+                primary_button_fg()
+            }
+        }))
+}
+
+pub fn chat_markdown(
+    test_id: String,
+    markdown: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> impl IntoElement {
+    use TextViewPart as Part;
+
+    provide_context(
+        TextViewParts::new()
+            .part(Part::Heading1, |style| {
+                style.text_size(px(20.0)).line_height(px(26.0))
+            })
+            .part(Part::Heading2, |style| {
+                style.text_size(px(17.0)).line_height(px(22.0))
+            })
+            .part(Part::Heading3, |style| {
+                style.text_size(px(15.0)).line_height(px(22.0))
+            }),
+    );
+    text_view()
+        .test_id(&test_id)
+        .markdown(markdown)
+        .selectable(true)
+        .gap_3()
+        .text_size(px(15.0))
+        .line_height(px(22.0))
+        .text_color(move || theme().foreground)
+}
+
+pub fn tool_disclosure_card(
+    card_identity: (u64, String),
+    title: impl Fn() -> SharedString + Copy + 'static,
+    detail_label: impl Fn() -> SharedString + Copy + 'static,
+    summary: impl Fn() -> SharedString + Copy + 'static,
+    icon: impl Fn() -> Icon + Copy + 'static,
+    succeeded: impl Fn() -> bool + Copy + 'static,
+    expanded_tools: Signal<BTreeSet<(u64, String)>>,
+) -> impl IntoElement {
+    let (message_id, id) = card_identity;
+    let expanded_id = (message_id, id.clone());
+    let expanded = move || expanded_tools.with(|ids| ids.contains(&expanded_id));
+    let button_id = (message_id, id.clone());
+    let button_expanded = move || expanded_tools.with(|ids| ids.contains(&button_id));
+    let icon_id = (message_id, id.clone());
+    let icon_expanded = move || expanded_tools.with(|ids| ids.contains(&icon_id));
+    let toggle_id = (message_id, id.clone());
+    let on_toggle = move || {
+        expanded_tools.update(|ids| {
+            if !ids.remove(&toggle_id) {
+                ids.insert(toggle_id.clone());
+            }
+        });
+    };
+    let trigger_id = format!("tool-card-{id}");
+    let summary_id = format!("tool-card-summary-{id}");
+    view()
+        .bg(move || theme().card)
+        .rounded(px(14.0))
+        .border_curve(BorderCurve::Continuous)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            collapsible()
+                .open(expanded)
+                .reveal(true)
+                .content(
+                    view()
+                        .test_id(&summary_id)
+                        .border_t_1()
+                        .border_t_color(move || theme().border)
+                        .bg(move || theme().muted)
+                        .p_3()
+                        .child(
+                            text(summary)
+                                .text_xs()
+                                .line_height(px(18.0))
+                                .text_color(move || theme().muted_foreground)
+                                .tabular_nums(),
+                        ),
+                )
+                .child(
+                    // ButtonElement exposes selected, but not Collapsible's expanded state.
+                    view()
+                        .test_id(&trigger_id)
+                        .role(AccessibilityRole::Button)
+                        .optional_label(move || Some(title()))
+                        .accessibility_state(move || AccessibilityState {
+                            expanded: Some(button_expanded()),
+                            ..AccessibilityState::default()
+                        })
+                        .w_full()
+                        .min_h(px(48.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .p_3()
+                        .focus_visible(|style| {
+                            style.outline(px(2.0)).outline_color(move || theme().ring)
+                        })
+                        .hover(|style| style.bg(|| theme().muted))
+                        .when(!reduce_motion(), |button| {
+                            button.active(|style| style.bg(|| theme().muted))
+                        })
+                        .on_press(on_toggle)
+                        .child(dynamic_icon_tile(
+                            icon,
+                            16.0,
+                            32.0,
+                            9.0,
+                            move || theme().muted,
+                            move || {
+                                if succeeded() {
+                                    theme().foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            },
+                        ))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(1.0))
+                                .child(
+                                    text(title)
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground)
+                                        .tabular_nums(),
+                                )
+                                .child(
+                                    text(detail_label)
+                                        .text_xs()
+                                        .text_color(move || theme().muted_foreground)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .style_with(move |style| {
+                                    style.rotate(deg(if icon_expanded() { 0.0 } else { -90.0 }))
+                                })
+                                .transition_transform()
+                                .duration(if reduce_motion() { 0.0 } else { 220.0 })
+                                .ease_out()
+                                .child(icon_view(Icon::ChevronDown, 16.0, text_subtle)),
+                        ),
+                ),
         )
 }
 

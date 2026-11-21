@@ -15,7 +15,7 @@ use crate::ui::controls::{
     chip_button, empty_state, grouped_card, list_divider, section_title, segmented_container,
     segmented_option, status_badge,
 };
-use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
+use crate::ui::icons::{Icon, dynamic_icon_tile, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
 use crate::ui::theme::{
     brand_tone, caution_tone, go_tone, metric_tone, neutral_tone, nogo_tone, text_subtle,
@@ -312,14 +312,18 @@ fn hour_row(
                     .text_color(move || theme().foreground)
                     .tabular_nums(),
                 )
-                .child(
-                    view()
-                        .w(px(4.0))
-                        .h(px(28.0))
-                        .rounded(px(2.0))
-                        .flex_shrink_0()
-                        .bg(move || metric_tone(status()).bar),
-                )
+                .child(dynamic_icon_tile(
+                    move || match status() {
+                        MetricStatus::Ok => Icon::CircleCheck,
+                        MetricStatus::Warn => Icon::TriangleAlert,
+                        MetricStatus::Exceeded => Icon::OctagonX,
+                    },
+                    16.0,
+                    30.0,
+                    9.0,
+                    move || metric_tone(status()).surface,
+                    move || metric_tone(status()).on_surface,
+                ))
                 .child(
                     view()
                         .flex_1()

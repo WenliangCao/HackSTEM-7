@@ -470,6 +470,86 @@ fn assistant_quick_questions_fit_narrow_mobile_touch_targets() -> Result<(), Str
 }
 
 #[test]
+fn assistant_quick_questions_compact_after_chat_and_remain_scrollable_and_usable()
+-> Result<(), String> {
+    let root = Root::of::<App>()
+        .url_schemes(["fieldsafety"])
+        .tokens(embedded_theme_tokens())
+        .translations(embedded_translations());
+    let mut config = EngineConfig::new(root);
+    config.viewport = Size::new(px(390.0), px(844.0));
+    config.environment.os = Os::Ios;
+    config.environment.reduce_motion = true;
+    config.storage = Some(MemoryStorage::new([
+        (OFFLINE_KEY.to_owned(), "1".to_owned()),
+        ("hackstem.language_pref.v1".to_owned(), "en".to_owned()),
+    ]));
+    config.network = Some(no_network());
+    let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+    app.first_render()?;
+    app.open_with_url("fieldsafety://open?tab=assistant")?;
+    app.wait_for("id:assistant-input")?;
+
+    let empty_nodes = app.screen().layout_nodes();
+    let empty_actions = empty_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-quick-actions-empty"))
+        .expect("empty-state quick actions")
+        .bounds;
+    let conversation_before = empty_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-conversation"))
+        .expect("conversation bounds")
+        .bounds;
+    assert!(empty_actions.size.height > px(48.0));
+
+    app.press("id:chip-move-tomorrow")?;
+    app.wait_for("id:tool-card-offline_assess_task_1-0")?;
+
+    let chat_nodes = app.screen().layout_nodes();
+    let actions = chat_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-quick-actions"))
+        .expect("horizontal quick actions")
+        .bounds;
+    let conversation_after = chat_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-conversation"))
+        .expect("conversation bounds")
+        .bounds;
+    let input = chat_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-input"))
+        .expect("composer bounds")
+        .bounds;
+    let chip_bounds = ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"].map(|id| {
+        chat_nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing compact quick action {id}"))
+            .bounds
+    });
+
+    assert_eq!(actions.size.height, px(48.0));
+    assert!(conversation_after.size.height >= conversation_before.size.height + px(100.0));
+    assert!(actions.origin.y >= conversation_after.origin.y + conversation_after.size.height);
+    assert!(actions.origin.y + actions.size.height <= input.origin.y);
+    assert!(chip_bounds.iter().all(|bounds| {
+        bounds.size.height >= px(48.0) && bounds.origin.y == chip_bounds[0].origin.y
+    }));
+    assert!(
+        chip_bounds[2].origin.x + chip_bounds[2].size.width > actions.origin.x + actions.size.width
+    );
+
+    app.press("id:chip-two-tasks")?;
+    app.wait_for("id:tool-card-offline_plan_week_1-0")?;
+    app.scroll("id:assistant-quick-actions", px(1_000.0))?;
+    app.press("id:chip-earliest")?;
+    app.wait_for("id:tool-card-offline_find_windows_1-0")?;
+    Ok(())
+}
+
+#[test]
 fn assistant_freeform_sends_by_button_and_enter_and_clears_the_draft() -> Result<(), String> {
     let mut app = start::<App>(storage(true), no_network())?;
     app.press("id:nav-tab-assistant")?;
