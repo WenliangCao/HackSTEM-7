@@ -977,12 +977,48 @@ fn settings_sheet_is_interactive_when_initially_open() -> Result<(), String> {
 }
 
 #[test]
+fn settings_radio_groups_tab_to_the_selection_and_select_with_arrows() -> Result<(), String> {
+    let language_key = "hackstem.language_pref.v1";
+    let storage = MemoryStorage::new([(language_key.into(), "en".into())]);
+    let mut app = start::<InitiallyOpenSettingsHarness>(storage.clone(), no_network())?;
+    app.wait_for("id:settings-close-btn")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[LANGUAGE] >> role:radio")?,
+        4
+    );
+    assert!(app.screen().selected("id:lang-en")?);
+
+    app.press_key("tab")?; // Done
+    app.press_key("tab")?; // English, the current selection
+    app.press_key("down")?;
+    assert_eq!(storage.entries()[language_key], "de");
+    let german = app.screen().accessibility_state("id:lang-de")?;
+    assert!(german.selected);
+    assert_eq!(german.checked, Some(Checked::True));
+    let english = app.screen().accessibility_state("id:lang-en")?;
+    assert!(!english.selected);
+    assert_eq!(english.checked, Some(Checked::False));
+
+    app.press_key("tab")?; // Leave the language group in one stop
+    app.press_key("right")?;
+    assert!(app.screen().selected("id:role-manager")?);
+    assert!(!app.screen().selected("id:role-technician")?);
+    Ok(())
+}
+
+#[test]
 fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result<(), String> {
     let storage = storage(false);
     let network = weather_network();
     let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
     open_settings(&mut app)?;
     app.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[Weather Data Source] >> role:radio")?,
+        3
+    );
     app.press("id:provider-open-meteo")?;
     app.wait_until("weather requests complete", Duration::from_secs(3), |_| {
         storage
@@ -1113,6 +1149,11 @@ fn settings_all_ai_protocol_choices_are_selectable_and_saved() -> Result<(), Str
     let mut app = start::<SettingsHarness>(storage.clone(), no_network())?;
     open_settings(&mut app)?;
     app.press("id:settings-ai-provider-row")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[Protocol] >> role:radio")?,
+        5
+    );
     for (selector, protocol) in [
         (
             "id:ai-proto-openai-responses",

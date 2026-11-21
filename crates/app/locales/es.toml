@@ -67,6 +67,7 @@ estimated_lightning_note = "Rayos basados en estimación ICON-D2 LPI / CAPE (pre
 stale_cache_note = "Pronóstico en caché sin conexión (hace %{hours}h)"
 windows_seg_24h = "Próximas 24 h"
 windows_seg_7d = "7 días"
+windows_range = "Horizonte de pronóstico"
 windows_best_for = "MEJORES VENTANAS PARA %{task}"
 windows_hour_by_hour = "HORA A HORA"
 windows_7d_grid_title = "PREVISIÓN 7 DÍAS · BLOQUES DE 6 H"

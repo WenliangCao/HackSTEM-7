@@ -67,6 +67,7 @@ estimated_lightning_note = "Lightning uses pre-hackathon ICON-D2 LPI / CAPE esti
 stale_cache_note = "Offline cached forecast (age %{hours}h)"
 windows_seg_24h = "Next 24 h"
 windows_seg_7d = "7 days"
+windows_range = "Forecast range"
 windows_best_for = "BEST WINDOWS FOR %{task}"
 windows_hour_by_hour = "HOUR BY HOUR"
 windows_7d_grid_title = "7-DAY OUTLOOK · 6-HOUR BLOCKS"

@@ -8,8 +8,9 @@ use crate::state::{
     language_native_name,
 };
 use crate::ui::controls::{
-    ButtonVariant, app_button, chip_button, grouped_card, list_divider, section_title,
-    segmented_container, segmented_option, sheet_grabber, styled_input, styled_switch,
+    ButtonVariant, app_button, grouped_card, list_divider, section_title, segmented_container,
+    segmented_option, sheet_grabber, single_choice_chip, single_choice_group, single_choice_row,
+    styled_input, styled_switch,
 };
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
 use crate::ui::theme::{scrim_color, text_subtle};
@@ -114,30 +115,32 @@ fn settings_section(key: &'static str) -> View {
 fn language_section(store: AppStore) -> impl IntoElement {
     settings_section("settings_language")
         .child(
-            grouped_card(16.0)
-                .child(language_row(
-                    store,
-                    LanguagePreference::FollowSystem,
-                    "lang-system",
-                ))
-                .child(list_divider())
-                .child(language_row(
-                    store,
-                    LanguagePreference::Manual(LocaleCode::En),
-                    "lang-en",
-                ))
-                .child(list_divider())
-                .child(language_row(
-                    store,
-                    LanguagePreference::Manual(LocaleCode::De),
-                    "lang-de",
-                ))
-                .child(list_divider())
-                .child(language_row(
-                    store,
-                    LanguagePreference::Manual(LocaleCode::Es),
-                    "lang-es",
-                )),
+            single_choice_group(move || Some(t!("settings_language").into())).child(
+                grouped_card(16.0)
+                    .child(language_row(
+                        store,
+                        LanguagePreference::FollowSystem,
+                        "lang-system",
+                    ))
+                    .child(list_divider())
+                    .child(language_row(
+                        store,
+                        LanguagePreference::Manual(LocaleCode::En),
+                        "lang-en",
+                    ))
+                    .child(list_divider())
+                    .child(language_row(
+                        store,
+                        LanguagePreference::Manual(LocaleCode::De),
+                        "lang-de",
+                    ))
+                    .child(list_divider())
+                    .child(language_row(
+                        store,
+                        LanguagePreference::Manual(LocaleCode::Es),
+                        "lang-es",
+                    )),
+            ),
         )
         .child(
             text(move || t!("settings_language_footnote"))
@@ -151,9 +154,7 @@ fn language_section(store: AppStore) -> impl IntoElement {
 fn language_row(store: AppStore, pref: LanguagePreference, id: &'static str) -> impl IntoElement {
     let follow_system = pref == LanguagePreference::FollowSystem;
     let selected = move || store.language_pref.get() == pref;
-    row_button(id)
-        .selected(selected)
-        .on_press(move || store.set_language_preference(pref))
+    single_choice_row(id, selected, move || store.set_language_preference(pref))
         .child(
             view()
                 .flex_1()
@@ -186,7 +187,7 @@ fn language_row(store: AppStore, pref: LanguagePreference, id: &'static str) -> 
 fn role_section(store: AppStore) -> impl IntoElement {
     settings_section("settings_role").child(
         grouped_card(16.0).p_2().child(
-            segmented_container()
+            segmented_container(move || Some(t!("settings_role").into()))
                 .child(segmented_option(
                     move || t!("role_technician"),
                     "role-technician",
@@ -278,14 +279,13 @@ fn AiConfiguration() -> impl IntoElement {
     let model = signal(config.model);
     let saved = signal(false);
     let protocol_chip = move |label: &'static str, id, kind| {
-        chip_button(
+        single_choice_chip(
             label,
             move || protocol.get() == kind,
             move || protocol.set(kind),
         )
         .min_h(px(44.0))
         .test_id(id)
-        .selected(move || protocol.get() == kind)
     };
 
     view()
@@ -293,7 +293,7 @@ fn AiConfiguration() -> impl IntoElement {
         .gap_3()
         .child(section_title(move || t!("settings_ai_protocol")))
         .child(
-            view()
+            single_choice_group(move || Some(t!("settings_ai_protocol").into()))
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
@@ -510,17 +510,16 @@ fn diagnostics_section(store: AppStore) -> impl IntoElement {
 fn weather_options(store: AppStore) -> impl IntoElement {
     let provider_chip = move |label, id, kind| {
         let selected = move || store.weather_provider.get() == kind;
-        chip_button(label, selected, move || store.set_weather_provider(kind))
+        single_choice_chip(label, selected, move || store.set_weather_provider(kind))
             .min_h(px(44.0))
             .test_id(id)
-            .selected(selected)
     };
     grouped_card(16.0)
         .p_4()
         .gap_2()
         .child(section_title(move || t!("settings_weather_source")))
         .child(
-            view()
+            single_choice_group(move || Some(t!("settings_weather_source").into()))
                 .flex_row()
                 .flex_wrap()
                 .gap_2()

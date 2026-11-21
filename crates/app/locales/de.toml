@@ -67,6 +67,7 @@ estimated_lightning_note = "Blitzwert nutzt ICON-D2 LPI / CAPE-Schätzung (Vor-H
 stale_cache_note = "Offline-Cache-Prognose (Alter %{hours}h)"
 windows_seg_24h = "Nächste 24 Std."
 windows_seg_7d = "7 Tage"
+windows_range = "Prognosezeitraum"
 windows_best_for = "BESTE ZEITFENSTER FÜR %{task}"
 windows_hour_by_hour = "STUNDE FÜR STUNDE"
 windows_7d_grid_title = "7-TAGE-AUSBLICK · 6-STUNDEN-BLÖCKE"

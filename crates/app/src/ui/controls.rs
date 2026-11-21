@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use hackstem_core::Action;
 use nsh_base::{
-    ButtonElement, Input, SwitchElement, TextViewPart, TextViewParts, button, collapsible, input,
-    switch, text_view, theme,
+    ButtonElement, Input, RadioElement, RadioGroupElement, SwitchElement, TextViewPart,
+    TextViewParts, button, collapsible, input, radio, radio_group, switch, text_view, theme,
 };
 use nsh_core::prelude::*;
 
@@ -124,12 +124,12 @@ fn prompt_button_with_layout(
         )
 }
 
-pub fn chip_button(
+pub fn single_choice_chip(
     label: impl IntoReactive<SharedString>,
     is_selected: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    button()
+    on_select: impl Fn() + 'static,
+) -> RadioElement {
+    single_choice_radio(is_selected, on_select)
         .min_h(px(36.0))
         .px(px(14.0))
         .py_1()
@@ -147,7 +147,6 @@ pub fn chip_button(
         .duration(INSTANT_MS)
         .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .on_press(on_press)
         .child(
             text(label)
                 .text_sm()
@@ -195,9 +194,9 @@ pub fn segmented_option(
     label: impl IntoReactive<SharedString>,
     test_id: &'static str,
     is_selected: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    button()
+    on_select: impl Fn() + 'static,
+) -> RadioElement {
+    single_choice_radio(is_selected, on_select)
         .test_id(test_id)
         .flex_1()
         .h_full()
@@ -214,9 +213,7 @@ pub fn segmented_option(
                 theme().muted.opacity(0.0)
             }
         })
-        .selected(is_selected)
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .on_press(on_press)
         .child(
             text(label)
                 .text_sm()
@@ -231,8 +228,48 @@ pub fn segmented_option(
         )
 }
 
-pub fn segmented_container() -> View {
-    view()
+pub fn single_choice_group(
+    accessibility_label: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> RadioGroupElement {
+    // Radio provides checked and selected states. Toggle only exposes pressed.
+    radio_group().accessibility_label(accessibility_label)
+}
+
+pub fn single_choice_row(
+    test_id: &'static str,
+    is_selected: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn() + 'static,
+) -> RadioElement {
+    single_choice_radio(is_selected, on_select)
+        .test_id(test_id)
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .min_h(px(46.0))
+        .px_4()
+        .py_2()
+        .hover(|style| style.bg(|| theme().muted))
+        .active(|style| style.bg(|| theme().accent))
+        .focus_visible(|style| style.bg(|| theme().accent))
+}
+
+fn single_choice_radio(
+    is_selected: impl Fn() -> bool + 'static,
+    on_select: impl Fn() + 'static,
+) -> RadioElement {
+    radio()
+        .checked(is_selected)
+        .on_change(move |checked: &bool| {
+            if *checked {
+                on_select();
+            }
+        })
+}
+
+pub fn segmented_container(
+    accessibility_label: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> RadioGroupElement {
+    single_choice_group(accessibility_label)
         .flex_row()
         .h(px(40.0))
         .p(px(3.0))

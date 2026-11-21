@@ -364,6 +364,12 @@ fn windows_segmented_control_switches_between_24h_list_and_7d_grid() -> Result<(
     let mut app = start()?;
     app.press("id:nav-tab-windows")?;
     app.wait_for("HOUR BY HOUR")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[Forecast range] >> role:radio")?,
+        2
+    );
+    assert!(app.screen().selected("id:windows-seg-24h")?);
     assert!(app.screen().matches("id:hour-vertical-list")?);
     assert!(app.shows("Now"));
     assert!(app.shows("Today"));
@@ -371,6 +377,8 @@ fn windows_segmented_control_switches_between_24h_list_and_7d_grid() -> Result<(
 
     app.press("id:windows-seg-7d")?;
     app.wait_for("7-DAY OUTLOOK · 6-HOUR BLOCKS")?;
+    assert!(app.screen().selected("id:windows-seg-7d")?);
+    assert!(!app.screen().selected("id:windows-seg-24h")?);
     assert!(!app.screen().matches("id:hour-vertical-list")?);
     assert!(app.screen().matches("id:daily-schedule-matrix")?);
     assert!(app.screen().matches("id:day-2026-12-09")?);
@@ -399,6 +407,10 @@ fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes(
     app.wait_for("id:weekly-plan-slot-major_corrective_maintenance")?;
     app.wait_for("id:weekly-plan-slot-crane_operation")?;
 
+    assert_eq!(
+        app.screen().count("role:radiogroup[Crews] >> role:radio")?,
+        3
+    );
     assert!(app.screen().matches("id:daily-schedule-matrix")?);
     for task in [
         "site_access",

@@ -12,8 +12,8 @@ use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
-    chip_button, empty_state, grouped_card, list_divider, section_title, segmented_container,
-    segmented_option, status_badge,
+    empty_state, grouped_card, list_divider, section_title, segmented_container, segmented_option,
+    single_choice_chip, single_choice_group, status_badge,
 };
 use crate::ui::icons::{Icon, dynamic_icon_tile, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
@@ -51,7 +51,7 @@ pub fn windows_view() -> impl IntoElement {
                 .p_4()
                 .gap_4()
                 .child(
-                    segmented_container()
+                    segmented_container(move || Some(t!("windows_range").into()))
                         .test_id("windows-range-segmented")
                         .child(segmented_option(
                             move || t!("windows_seg_24h"),
@@ -874,22 +874,27 @@ fn weekly_plan_crew_selector(store: AppStore) -> impl IntoElement {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground),
         )
-        .child(weekly_plan_crew_button(store, 1, "weekly-plan-crew-1"))
-        .child(weekly_plan_crew_button(store, 2, "weekly-plan-crew-2"))
-        .child(weekly_plan_crew_button(store, 3, "weekly-plan-crew-3"))
+        .child(
+            single_choice_group(move || Some(t!("weekly_plan_crews").into()))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(weekly_plan_crew_button(store, 1, "weekly-plan-crew-1"))
+                .child(weekly_plan_crew_button(store, 2, "weekly-plan-crew-2"))
+                .child(weekly_plan_crew_button(store, 3, "weekly-plan-crew-3")),
+        )
 }
 
 fn weekly_plan_crew_button(
     store: AppStore,
     crew_count: usize,
     test_id: &'static str,
-) -> ButtonElement {
+) -> impl IntoElement {
     let selected = move || store.weekly_plan_crew_size.get() == crew_count;
-    chip_button(crew_count.to_string(), selected, move || {
+    single_choice_chip(crew_count.to_string(), selected, move || {
         store.set_weekly_plan_crew_size(crew_count);
     })
     .test_id(test_id)
-    .selected(selected)
     .min_w(px(36.0))
     .px_2()
 }
