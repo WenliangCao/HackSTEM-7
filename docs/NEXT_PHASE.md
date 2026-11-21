@@ -1,28 +1,32 @@
-# 下一阶段规划（2026-11-21 起，比赛日 2026-12-03）
+# 赛前准备阶段规划（2026-11-21 → 12-02，比赛日 2026-12-03）
 
-本文档基于 `main` 1842acc，对照 [挑战说明](HackSTEM_Proposal_Organized.md) 和 [workshop 记录](HackSTEM-Hackathon-Workshop-20261119-Meeting-Transcript.md) 复核需求，列出 AI 部分的差距，并给出下一阶段的工作包。
+本文档基于 `main` 1842acc，对照 [挑战说明](HackSTEM_Proposal_Organized.md) 和 [workshop 记录](HackSTEM-Hackathon-Workshop-20261119-Meeting-Transcript.md) 复核需求，列出差距，并给出赛前要完成的工作包。
+
+**本阶段的两条原则**
+
+1. **赛前不依赖主办方的任何东西。** 天气数据继续用替代源（Open-Meteo ICON-D2）；LLM 用我们自己的 key（主办方不提供额度）。
+2. **比赛当天只改配置，不改代码。** 赛前按 brief 10.2–10.4 写的接口格式，自己搭一个仿真的 MyWeather&Energy（下称 MWE）服务，App 平时就通过 MWE 适配器取数。当天拿到真实的 endpoint、变量 ID 和阈值后，只需要替换配置，并跑一遍演练过的检查清单。
 
 ## 1. 需求复核
 
 | 来源 | 要求 | 状态 | 说明 / 差距 |
 |---|---|---|---|
-| Brief 1.2 / 10 | 使用主办方 API | ⚠️ | MyWeather&Energy 适配器已就绪，但 endpoint 和变量 ID 要到比赛当天才给。目前用 Open-Meteo ICON-D2 替代，可以一键切换。workshop 上说 **API URL 已经在会议聊天里发过**，要找队友或主办方要到，赛前实测一次。 |
-| Brief 5.1 | 识别与任务相关的危险，并合成为风险视图 | ✅ | 6 个任务的阈值放在 `config/tasks.toml`，逐小时判定。 |
+| Brief 1.2 / 5.1 / 10 | 接入主办方 API 并使用预报数据 | ⚠️ | 适配器已经按 brief 10.4 的格式发请求：POST，带 `from`/`to`（毫秒时间戳）、`coordinates`、`variables`；能解析 3 种 JSON 结构和 CSV。**但这条代码路径从没端到端跑过**，App 实际用的一直是 Open-Meteo 直连。运行时改 endpoint 和变量映射还要重新编译（见 P0-0）。 |
+| Brief 4.3 / Transcript | 阈值、地点、作业时段当天才确认 | ⚠️ | 阈值写在 `config/tasks.toml`，变量集合是固定的 8 个。当天如果给的任务或变量和现在不同，或者格式是表格，目前只能手改后重新编译（见 P0-0）。 |
 | Brief 5.2 | 简单风险等级、建议和白话解释 | ✅ | RiskLevel 和 Action 分开输出；离线解释器支持 EN/DE/ES；LLM 解释是可选项。 |
 | Brief 5.3 | 移动优先，几秒内看懂 | ✅ | v2 UI；真机内存 16 MB，启动约 0.5 s。 |
 | Brief 5.4 | 告警送达 | ✅ | App 内告警 + 系统通知 + iOS 预置定时通知（`ios_notif.rs`）+ 模拟短信，同一时刻的告警已合并。 |
-| Brief 5.5 | 成本与可扩展性说明 | ❌ | 只在 PLAN 里零散提过，没有成型的部署方案和成本数字（见 P1-H）。 |
+| Brief 5.5 | 成本与可扩展性说明 | ❌ | 没有成型的部署方案和成本数字（见 P1-H）。 |
 | Brief 2 / 3 | 经理问的是“下周哪几天适合干活？” | ⚠️ | 7 天视图一次只看一个任务，没有多任务的周计划和人员排班（见 P0-D）。 |
 | Brief 6 | 按角色区分告警 | ⚠️ | 告警带了角色字段，但技术员和经理看到的文案一样（见 P1-E）。 |
-| Brief 6 | 按任务给建议 | ✅ | |
 | Brief 6.1 | What-if：“周二挪到周三？”“一人两项任务？”“最早窗口？” | ⚠️ | 3 个快捷问题能跑通。但离线解析只认“明天”，**不认星期几**，而“周二挪到周三”正是 brief 原题（见 P0-C）。LLM 路径**从没接真模型跑过**（见 P0-B）。 |
 | Brief 6 | 离线 / 弱网 | ✅ | 160 h 缓存，过期标记，离线解释器，短信兜底。 |
 | Brief 7 | Level 1–4 | ✅ | 四级的基线都达到了。 |
-| Brief 9 | 交付物：原型、用户旅程、技术方案、部署方案 | ⚠️ | 原型已完成，其余三项写进 Pitch deck。 |
-| Transcript | “不要只做阈值 + 找窗口，那只是 baseline”“探索 AI agents”“AI 用上下文理解风险、解释、给出动作” | ❌ | **这是现在最大的差距**（见第 2 节）。 |
+| Brief 9 | 交付物：原型、用户旅程、技术方案、部署方案 | ⚠️ | 原型已完成，其余三项已写进 Pitch deck；部署方案还缺实测成本数字。 |
+| Transcript | “阈值 + 找窗口只是 baseline”“探索 AI agents”“AI 用上下文理解风险、解释、给出动作” | ❌ | **这是现在最大的差距**（见第 2 节）。 |
 | Transcript | 评审维度：创新、技术可行性、成本与可扩展性、用户体验、安全与商业影响、讲述方式 | — | 有一个单项奖是 **Most innovative use of AI**。 |
-| Transcript | 当天才确认阈值、地点、作业时段，还会给“technical cases”做测试 | ⚠️ | 阈值写在 TOML 里，改完要重新编译，约 2–5 分钟。还缺一个**批量跑测试用例**的工具（见 P1-G）。 |
-| Transcript | 不提供 LLM API 额度 | ⚠️ | 必须自备 key，或者依赖离线模式。演示要准备好“有网 + 有 key”和“全离线”两条路径（见 P0-B）。 |
+| Transcript | 当天会给 technical cases 做测试 | ⚠️ | 缺一个**批量跑测试用例**的工具（见 P1-G）。 |
+| Transcript | 不提供 LLM API 额度 | ✅ 已定 | 用我们自己的 key。设置页已经能在运行时填 AI 的 URL 和 key，选协议；key 只存在设备本地（见 P0-B）。 |
 
 ## 2. AI 现状与差距
 
@@ -43,7 +47,53 @@
 
 ## 3. 工作包
 
-### P0：比赛前必须完成
+### P0：赛前必须完成
+
+**P0-0：主办方 API 无缝切换准备（最优先，和其他工作包互不依赖）**
+
+目标：比赛当天拿到 endpoint、变量 ID 和阈值后，**15 分钟内**让两端 App 跑在真实数据上，全程不改 Rust 代码。
+
+1. **仿真 MWE 服务 `mwe-mock`**
+   - 放在新 crate `crates/devtools`（只给开发和演示用，不进 App 包），用 std 的 TCP 实现一个最小 HTTP 服务即可。
+   - 请求格式**严格照 brief 10.4**：`POST`，JSON body 为 `{"from": <ms>, "to": <ms>, "coordinates": [{"lat", "lon"}], "variables": [...]}`。`variables` 为空时返回全部变量；支持多个坐标。
+   - 数据来源二选一：在线时从 Open-Meteo 取，转成 MWE 的格式；离线时读 fixture。
+   - 变量 ID **故意不用我们的内部名**，用一套不透明的 ID（比如 `ws100`、`gust`、`lpi`，写在 mock 自己的配置里），确保 App 一定是靠映射配置取数，而不是碰巧同名。
+   - 用参数切换响应形态，覆盖所有合理的猜测：
+     - 结构：`--shape rows|columns|nested|csv`。`nested` 指按坐标嵌套 `{"locations":[{"lat","lon","data":[...]}]}`，这一种适配器目前还不支持。
+     - 时间：毫秒或秒的时间戳、ISO 字符串、是否带时区偏移。
+     - 单位：风速 km/h、温度 K、雷电 0–1 而不是 %。
+   - 故障注入：401、500、超时、某个小时缺值或为 null、缺一个变量、预报时长比请求的短。
+2. **App 默认走 MWE 路径**
+   - 开发和演示时默认数据源设为 MWE，指向 mock。iOS 模拟器直接访问 `localhost`；真机用局域网 IP。
+   - Open-Meteo 直连保留为备用。这样到比赛前，MWE 这条代码路径已经被跑过无数次。
+3. **适配器加固**（`crates/providers/src/weather/my_weather_energy.rs`）
+   - 支持 `nested` 结构；时间戳字段名可配置（`timestamp_field`）。
+   - 单位换算从只支持风速扩展到每个变量：温度 K/°C、雷电 0–1/%、降水按累计间隔换算成每小时。
+   - 缺值的小时不能让整次解析失败：标为数据缺口，引擎当作该小时不满足条件，界面注明“数据缺失”。
+   - 变量 ID 可以是数字。
+   - 错误信息要具体，直接指出哪个变量、哪一行出了问题，方便当天排查。
+4. **运行时配置，不用重新编译**
+   - 设置页的“数据源 → MyWeather&Energy”里放 3 个字段：endpoint、认证值、变量映射。变量映射是多行文本，每行写 `wind_speed_ms = <ID>`。和 AI 设置一样只存在设备本地。
+   - 编译进去的 `providers.toml` 只作为默认值。
+   - 另外支持用 deeplink `fieldsafety://config?mwe=<base64 TOML>` 一次导入整套配置。当天在电脑上生成一个链接，发给所有测试机打开即可。
+5. **探测工具 `mwe-probe`**
+   - 用法：`cargo run -p hackstem-devtools --bin mwe-probe -- --endpoint URL [--auth ...] --site hardegsen`。
+   - 发一次 `variables: []` 请求，打印返回结构、时间格式、预报时长、全部变量 ID、样例值，以及我们猜测的单位。
+   - 按名字和数值范围自动给出变量映射建议，直接输出可粘贴的 TOML 片段和上面的 deeplink。
+   - 赛前对 mock 的每种 `--shape` 跑通；当天对真实 API 跑。
+6. **阈值导入，以及当天可能出现的新变量**
+   - `thresholds-import`：把主办方给的阈值表（CSV 或 JSON；如果给的是 PDF 或表格截图，就手抄成 CSV 模板）转成 `tasks.toml`，同时校验任务 ID、单位和窗口时长。
+   - 当天的任务列表可能和 workshop 上的 6 个不一样，阈值里也可能出现我们没建模的变量（比如能见度之外的结冰、浪高）。
+     - 引擎要支持任意变量的阈值：`extra.<变量ID> = { limit, warn, direction = "max" | "min" }`，取值来自预报响应。
+     - 未知变量要能显示在逐小时视图和解释里。
+     - 阈值还可以通过运行时配置覆盖，同样走设置页或 deeplink。
+7. **演练**
+   - `scripts/day-of.md`：当天的切换清单，按顺序写：拿到信息 → `mwe-probe` → 生成映射 → deeplink 下发 → 导入阈值 → 跑主办方用例（P1-G）→ 两端截图确认。
+   - 赛前至少完整演练两次。由另一个人改 mock 的配置当“意外”：换掉变量 ID、响应结构、单位，再给一张新阈值表。演练时计时，目标 ≤ 15 分钟。
+- **完成标准**：
+  - mock 的每种形态和故障注入都有对应的单元或集成测试。
+  - 两端 App 在“走 mock + 运行时映射”下的验收截图和直连 Open-Meteo 一致。
+  - 演练两次都在 15 分钟以内完成。
 
 **P0-A：Safety Copilot（工具调用 agent）**
 - `crates/core/src/tools.rs`：纯函数工具，输入输出都是可序列化的结构体，输出要精简、适合放进 LLM 上下文。共 7 个：
@@ -51,8 +101,8 @@
   2. `find_windows(task, site, from_date, days)`：所有可用窗口。
   3. `plan_week(tasks[], site, crew_size)`：周计划，算法见 P0-D。
   4. `compare_sites(task, date)`：同一任务在各站点的结论。
-  5. `hourly_conditions(site, date, metrics[])`：逐小时数值和阈值对照。
-  6. `task_requirements(task)`：阈值、所需窗口和每项风险的理由。
+  5. `hourly_conditions(site, date, metrics[])`：逐小时数值和阈值对照。指标名要跟着 P0-0 的变量配置走，当天新增的变量也能查。
+  6. `task_requirements(task)`：阈值、所需窗口和每项风险的理由。理由优先用主办方当天给的说明。
   7. `safety_guidance(hazard)`：本地整理的通用安全要点，比如雷电 30/30 规则、绳索作业的风速限制，回答里要注明“以现场规程为准”。
 - `crates/providers/src/ai/`：4 种协议都加上 tool calling 的请求构造和响应解析，格式分别是 OpenAI tools / Responses function_call / Anthropic tool_use / Gemini functionDeclarations。仍然保持纯函数，不碰网络。
 - `crates/core/src/agent.rs`：agent 循环，每个问题最多 4 轮工具调用，单次超时后退回离线答复。
@@ -64,8 +114,13 @@
 - **界面**：助手消息下方显示工具卡片，比如“✓ 查询 周三 06–20 叶片修复”，点开能看到结果摘要；回答末尾标注来源（模型名或“离线顾问”）。
 - **完成标准**：10 个标准问题（见 P0-B）在 EN/DE/ES 下都答对，没有编造任何数字；断网时自动降级，并给出提示。
 
-**P0-B：接真模型验证**
-- 至少跑通两家：一家免费或低价的（Gemini Flash 免费额度或 OpenRouter），一家主力（Claude 或 OpenAI）。Ollama 本地模型作为离线演示的备选。
+**P0-B：内置 AI 的 provider 和真模型验证**
+- **provider 由我们自己提供**（主办方不给额度）。App 里已有的设置项（协议、URL、key、模型）就是给内置 AI 用的 provider 入口，比赛当天也用这一套，不依赖主办方。
+- **key 由项目负责人在需要时单独提供给开发者。** 拿到之前不要卡住：
+  - 先按各家官方文档的请求/响应格式写好录制回放测试。
+  - 再加一个本地 `llm-mock`（同样放在 `crates/devtools`），按脚本返回 tool call 和最终回答，能把 P0-A 的 agent 循环完整跑通。
+  - 拿到 key 后，再跑一轮真模型。
+- 用 key 时：测试从环境变量 `FIELDSAFETY_LLM_KEY` 读取；真机上在设置页手动填。key 不进仓库、日志、截图和 fixture，录制时要脱敏。
 - 10 个标准问题：
   1. 周二挪到周三行吗？
   2. 一个人明天能做两项任务吗？
@@ -77,11 +132,12 @@
   8. 正在作业时打雷了怎么办？
   9. 那周四呢？（追问）
   10. 用德语或西语提问。
-- 把真实请求和响应录成 fixture，做成回放测试；记录每个问题的延迟和 token 数，后面用来算成本。
-- API key 只存在本机设置里，不进仓库，不进日志。
+- 把真实请求和响应录成 fixture，做成回放测试；记录每个问题的延迟和 token 数，用于 P1-H 的成本估算。
+- 演示要准备两条路径：“有网 + 我们的 key”，以及“全离线”（离线顾问 + P0-C）。
 
 **P0-C：离线意图解析升级**
 - 支持 EN/DE/ES 的星期几（Montag / lunes …）、“下周”、“后天”、站点名和两项任务，让 brief 6.1 的三道原题在**断网时**也能答对。
+- 任务名要从运行时的任务配置里取，当天换了任务列表也能识别。
 - 加单元测试。
 
 **P0-D：经理周计划**
@@ -92,16 +148,12 @@
 
 - **P1-E 按角色区分告警**：同一天气事件，技术员收到“立即下撤”；经理收到“改期吊装，影响 3 名技术员”。core 模板保证有网和离线都能用，LLM 只做润色。
 - **P1-F 每日简报**：每天早上 06:00 预置一条本地通知，内容来自缓存，离线也能发。技术员版是“今天能不能干”；经理版是“本周计划有变化”。
-- **P1-G 比赛当天工具包**：
-  - `scripts/day-of.md`：拿到 endpoint 和变量 ID 后，10 分钟内完成切换的步骤清单。
-  - `cargo run -p hackstem-providers --bin check-cases cases.json`：批量跑主办方给的测试用例，输出对照表。
-  - 支持把主办方给的阈值表（CSV 或 JSON）转成 `tasks.toml`。
-  - 赛前用假数据完整演练一次。
-- **P1-H 部署与成本方案**：`docs/DEPLOYMENT.md` 写清下面几点，同时做成 Pitch 的一页：
+- **P1-G 用例批量检查 `check-cases`**：`cargo run -p hackstem-devtools --bin check-cases -- cases.json`，输入“任务 + 地点 + 时间 → 期望结论”，输出对照表和不一致的原因。赛前先用自己编的用例跑通，当天直接换成主办方的。
+- **P1-H 部署与成本方案**：`docs/DEPLOYMENT.md` 写清下面几点，同时更新 Pitch 的成本页：
   - 判定全部在端侧完成，没有后端也能用。
   - 生产环境需要一个轻量中继，负责代管 LLM key、短信网关和推送，可以是 serverless 函数。
   - 按站点缓存预报，每个站点每小时请求一次，跟用户数无关。
-  - 用 P0-B 实测的 token 数估算每 1000 名技术员每月的成本。
+  - 用 P0-B 实测的 token 数估算每 1000 次提问的成本和每月的中继费用，填进 Pitch 的 `[€__]` 占位。
 
 ### P2：有时间再做
 
@@ -113,21 +165,26 @@
 
 | 日期 | 内容 |
 |---|---|
-| 11-21 → 11-24 | P0-B 接真模型；P0-C 离线解析；P0-A 先做 core 工具和协议层 |
-| 11-25 → 11-27 | P0-A agent 循环、防护规则和界面；P0-D 周计划 |
-| 11-28 → 11-30 | P1-E/F/G/H |
-| 12-01 → 12-02 | 冻结功能，两端真机打包，Pitch 彩排两次，录一段备用演示视频 |
-| 12-03 | 按当天清单切换 API 和阈值，跑主办方用例，路演 |
+| 11-21 → 11-24 | P0-0 mock、适配器加固和运行时配置；P0-C 离线解析；P0-A 先做 core 工具和协议层（用 `llm-mock` 测） |
+| 11-25 → 11-27 | P0-0 探测工具、阈值导入和第一次演练；P0-A agent 循环、防护规则和界面；P0-D 周计划；拿到 key 后跑 P0-B |
+| 11-28 → 11-30 | P1-E/F/G/H；第二次演练 |
+| 12-01 → 12-02 | 冻结功能，两端真机打包（默认配置指向 Open-Meteo 备用，确保当天没拿到 API 也能演示），Pitch 彩排两次，录一段备用演示视频 |
+| 12-03 | 按 `scripts/day-of.md` 切换到主办方 API 和阈值，跑主办方用例，路演 |
 
 ## 5. 给 Codex 的指令
 
 ```text
 读 docs/NEXT_PHASE.md，按 P0 → P1 的顺序实现，P2 先不做。
 
+背景：现在是赛前准备阶段，主办方的天气 API（MyWeather&Energy）和阈值要到比赛当天才给。赛前一律用替代源，但要做到当天只改配置、不改代码。
+
 规则：
-- 先做 P0-B 和 P0-C（各自独立，可以并行），再做 P0-A，最后做 P0-D。P0-A 内部拆成 sub-agents 并行：①core 工具（tools.rs）②4 种协议的 tool calling ③agent 循环和防护规则 ④助手界面和工具卡片。最后由你统一整合。
+- 先做 P0-0 和 P0-C（互不依赖，可以并行），再做 P0-A，最后做 P0-D。
+  - P0-0 的接口格式以 docs/HackSTEM_Proposal_Organized.md 第 10.2–10.4 节为准，不确定的地方都做成可配置的，并在 mock 里覆盖到。
+  - P0-A 内部拆成 sub-agents 并行：①core 工具（tools.rs）②4 种协议的 tool calling ③agent 循环和防护规则 ④助手界面和工具卡片。最后由你统一整合。
+- 新的开发工具（mwe-mock、mwe-probe、llm-mock、thresholds-import、check-cases）放在新 crate crates/devtools，不能进 App 的依赖。
 - 安全底线不变：Go/Delay/NoGo、窗口和数值只能来自 Rust 确定性计算；LLM 回答里的数字必须能在工具结果中找到，校验不通过就退回离线模板。
-- API key 不进仓库、日志、截图或测试 fixture（录制时要脱敏）。真模型测试需要的 key 我会单独提供，拿不到时先用录制回放。
+- 内置 AI 的 provider 用我们自己的 key。需要真模型时我会单独给你 key，通过环境变量 FIELDSAFETY_LLM_KEY 传入。在那之前不要停下来等：用 llm-mock 和录制回放把功能做完、测完。key 不进仓库、日志、截图或测试 fixture（录制时要脱敏）。
 - 每个工作包完成后：cargo test 和 clippy 全部通过；涉及界面的，按 scripts/VERIFY.md 跑安卓验收，iOS 告诉我“请 Devin 验证 <sha>”；同步更新 PLAN.md。
 - 在 feat/ai-copilot 分支上开发，每个 P0 完成就推送一次。P0 全部完成并验收通过后合入 main。
 ```
