@@ -1,31 +1,36 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use chrono::NaiveDate;
 use hackstem_core::agent::{
-    AgentConversation, AgentStep, CopilotMessage, CopilotReply, CopilotToolCall, CopilotTurnDriver,
-    ConversationTurn, build_copilot_system_prompt, offline_copilot_answer, validate_grounding,
+    AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotReply, CopilotToolCall,
+    CopilotTurnDriver, build_copilot_system_prompt, offline_copilot_answer, validate_grounding,
 };
 use hackstem_core::config::{AppConfig, SitesConfig, TasksConfig};
 use hackstem_core::model::{EvalOptions, ForecastSeries, LocaleCode, Role, Site, TaskId};
 use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
-use hackstem_devtools::llm_mock::{LlmMockConfig, LlmMockServer, redact_secrets};
+use hackstem_devtools::llm_mock::{LlmMockConfig, LlmMockServer, redact_headers, redact_secrets};
 use hackstem_providers::ai::tools::{
     AgentMessage as ProviderAgentMessage, AgentTurnRequest, ToolCall as ProviderToolCall,
     ToolDefinition as ProviderToolDefinition,
 };
 use hackstem_providers::weather::fixture::FixtureProvider;
 use hackstem_providers::weather::{WeatherFetchSpec, WeatherProvider};
-use hackstem_providers::{AiConfig, AiProtocolKind, HttpMethod, HttpRequest, HttpResponse, protocol_for};
-use serde::Deserialize;
+use hackstem_providers::{
+    AiConfig, AiProtocolKind, HttpMethod, HttpRequest, HttpResponse, protocol_for,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const SITES_TOML: &str = include_str!("../../../config/sites.toml");
 const TASKS_TOML: &str = include_str!("../../../config/tasks.toml");
 const APP_TOML: &str = include_str!("../../../config/app.toml");
-const RECORDED_REPLAY_JSON: &str = include_str!("../../../fixtures/ai_replays/standard_10_recorded.json");
+const SYNTHETIC_REPLAY_JSON: &str =
+    include_str!("../../../fixtures/ai_replays/standard_10_synthetic.json");
 
 struct BenchmarkEnv {
     sites: Vec<Site>,
@@ -470,63 +475,65 @@ fn p0b_all_10_questions_pass_fully_offline_in_en_de_es_without_hallucination() {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct RecordedSuite {
-    cases: Vec<RecordedCase>,
+#[derive(Deserialize, Serialize)]
+struct ReplaySuite {
+    schema_version: u8,
+    fixture_note: String,
+    today: NaiveDate,
+    site_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    cases: Vec<ReplayCase>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RecordedCase {
+#[derive(Deserialize, Serialize)]
+struct ReplayCase {
     id: String,
-    locale: String,
+    locale: LocaleCode,
     protocol: String,
     question: String,
     prior_question: Option<String>,
     expected_tools: Vec<String>,
-    recorded_latency_ms: u64,
+    #[serde(alias = "recorded_latency_ms")]
+    latency_ms: u128,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     request_headers_redacted: Vec<(String, String)>,
-    rounds: Vec<RecordedRound>,
+    rounds: Vec<ReplayRound>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RecordedRound {
+#[derive(Deserialize, Serialize)]
+struct ReplayRound {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request: Option<ReplayRequest>,
     status: u16,
     body: Value,
 }
 
-#[test]
-fn p0b_recorded_replay_fixture_is_secret_free_and_passes_all_10_cases() {
-    assert_eq!(
-        redact_secrets(RECORDED_REPLAY_JSON, &[]),
-        RECORDED_REPLAY_JSON,
-        "recorded fixture must never contain unredacted secrets or API keys"
-    );
-    assert!(!RECORDED_REPLAY_JSON.contains("sk-"));
-    assert!(!RECORDED_REPLAY_JSON.contains("AIza"));
+#[derive(Deserialize, Serialize)]
+struct ReplayRequest {
+    headers_redacted: Vec<(String, String)>,
+    body: Value,
+}
 
-    let suite: RecordedSuite =
-        serde_json::from_str(RECORDED_REPLAY_JSON).expect("parse recorded replay fixture");
+#[test]
+fn p0b_synthetic_replay_fixture_is_secret_free_and_passes_all_10_cases() {
+    assert!(
+        !contains_secret(SYNTHETIC_REPLAY_JSON, ""),
+        "synthetic fixture must never contain unredacted secrets or API keys"
+    );
+
+    let suite: ReplaySuite =
+        serde_json::from_str(SYNTHETIC_REPLAY_JSON).expect("parse synthetic replay fixture");
     assert_eq!(suite.cases.len(), 10);
 
     let env = BenchmarkEnv::load();
     let mut total_in = 0_u64;
     let mut total_out = 0_u64;
-    let mut total_latency_ms = 0_u64;
+    let mut total_latency_ms = 0_u128;
 
     for case in &suite.cases {
-        for (name, val) in &case.request_headers_redacted {
-            if matches!(
-                name.to_ascii_lowercase().as_str(),
-                "authorization" | "x-api-key" | "x-goog-api-key"
-            ) {
-                assert_eq!(val, "[REDACTED]", "header {name} in {} must be redacted", case.id);
-            }
-        }
-        let locale = match case.locale.as_str() {
-            "de" => LocaleCode::De,
-            "es" => LocaleCode::Es,
-            _ => LocaleCode::En,
-        };
+        assert!(auth_headers_are_redacted(&case.request_headers_redacted));
+        let locale = case.locale;
         let protocol = match case.protocol.as_str() {
             "openai_chat" => AiProtocolKind::OpenAiChat,
             "openai_responses" => AiProtocolKind::OpenAiResponses,
@@ -538,7 +545,7 @@ fn p0b_recorded_replay_fixture_is_secret_free_and_passes_all_10_cases() {
             protocol,
             base_url: "https://replay.example.invalid/v1".into(),
             api_key: "replay-placeholder".into(),
-            model: "recorded-model".into(),
+            model: "synthetic-model".into(),
             timeout_secs: 20,
         };
         let mut history = AgentConversation::new();
@@ -573,29 +580,225 @@ fn p0b_recorded_replay_fixture_is_secret_free_and_passes_all_10_cases() {
 
         assert!(
             !metrics.reply.fell_back_offline,
-            "recorded case {} unexpectedly fell back: {:?}",
-            case.id,
-            metrics.reply.fallback_reason
+            "synthetic case {} unexpectedly fell back: {:?}",
+            case.id, metrics.reply.fallback_reason
         );
         for expected in &case.expected_tools {
             assert!(
-                metrics.reply.tool_calls.iter().any(|r| r.tool_name == *expected && r.ok),
-                "recorded case {} missing ok tool {expected}",
+                metrics
+                    .reply
+                    .tool_calls
+                    .iter()
+                    .any(|r| r.tool_name == *expected && r.ok),
+                "synthetic case {} missing ok tool {expected}",
                 case.id
             );
         }
-        validate_grounding(&metrics.reply.text, &metrics.reply.tool_calls)
-            .unwrap_or_else(|issues| panic!("recorded case {} failed grounding: {issues:?}", case.id));
+        validate_grounding(&metrics.reply.text, &metrics.reply.tool_calls).unwrap_or_else(
+            |issues| panic!("synthetic case {} failed grounding: {issues:?}", case.id),
+        );
         assert!(metrics.input_tokens > 0 && metrics.output_tokens > 0);
+        assert_eq!(round_idx, case.rounds.len());
         total_in += metrics.input_tokens;
         total_out += metrics.output_tokens;
-        total_latency_ms += case.recorded_latency_ms;
+        total_latency_ms += case.latency_ms;
     }
 
-    // Guard recorded benchmark summary numbers used by P1-H cost modeling.
-    assert!(total_in > 20_000, "10 two-round runs total input tokens: {total_in}");
-    assert!(total_out > 800, "10 two-round runs total output tokens: {total_out}");
-    assert!(total_latency_ms > 5_000);
+    // These estimates are the inputs documented in the P1-H cost model.
+    assert_eq!(total_in, 27_385);
+    assert_eq!(total_out, 956);
+    assert_eq!(total_latency_ms, 12_290);
+}
+
+fn is_auth_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "x-api-key" | "x-goog-api-key"
+    )
+}
+
+fn auth_headers_are_redacted(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .all(|(name, value)| !is_auth_header(name) || value == "[REDACTED]")
+}
+
+fn contains_secret(text: &str, api_key: &str) -> bool {
+    text.contains("sk-") || text.contains("AIza") || redact_secrets(text, &[api_key]) != text
+}
+
+fn redact_fixture_json(value: Value, secrets: &[&str]) -> Value {
+    match value {
+        Value::Object(entries) => Value::Object(
+            entries
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = if is_auth_header(&name)
+                        || matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "api_key" | "api-key" | "apikey"
+                        ) {
+                        Value::String("[REDACTED]".into())
+                    } else {
+                        redact_fixture_json(value, secrets)
+                    };
+                    (redact_secrets(&name, secrets), value)
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| redact_fixture_json(value, secrets))
+                .collect(),
+        ),
+        Value::String(text) => {
+            // Some protocols carry tool arguments as a JSON object inside a string.
+            if text.trim_start().starts_with(['{', '['])
+                && let Ok(nested) = serde_json::from_str::<Value>(&text)
+            {
+                let redacted = redact_fixture_json(nested.clone(), secrets);
+                if redacted != nested {
+                    return Value::String(redacted.to_string());
+                }
+            }
+            Value::String(redact_secrets(&text, secrets))
+        }
+        other => other,
+    }
+}
+
+impl ReplayRound {
+    fn capture(req: &HttpRequest, resp: &HttpResponse) -> Result<Self, String> {
+        if !resp.is_success() {
+            return Err(format!("provider returned HTTP {}", resp.status));
+        }
+        let request_body = serde_json::from_slice(req.body.as_deref().unwrap_or_default())
+            .map_err(|_| "request body was not valid JSON")?;
+        let response_body = serde_json::from_slice(&resp.body)
+            .map_err(|_| "provider response was not valid JSON")?;
+        Ok(Self {
+            request: Some(ReplayRequest {
+                headers_redacted: redact_headers(&req.headers),
+                body: request_body,
+            }),
+            status: resp.status,
+            body: response_body,
+        })
+    }
+}
+
+fn write_recording(path: &Path, suite: ReplaySuite, api_key: &str) -> Result<(), String> {
+    for case in &suite.cases {
+        if !auth_headers_are_redacted(&case.request_headers_redacted)
+            || case.rounds.iter().any(|round| {
+                !round
+                    .request
+                    .as_ref()
+                    .is_some_and(|req| auth_headers_are_redacted(&req.headers_redacted))
+            })
+        {
+            return Err(
+                "recording has a missing request or an unredacted authentication header".into(),
+            );
+        }
+    }
+    let value = serde_json::to_value(suite).map_err(|_| "could not serialize recording")?;
+    let quoted_key = serde_json::to_string(api_key).expect("encode API key as a JSON string");
+    let escaped_key = &quoted_key[1..quoted_key.len() - 1];
+    let safe_value = redact_fixture_json(value, &[api_key, escaped_key]);
+    let json =
+        serde_json::to_string_pretty(&safe_value).map_err(|_| "could not serialize recording")?;
+    if contains_secret(&json, api_key) || (!escaped_key.is_empty() && json.contains(escaped_key)) {
+        return Err("recording contains an unredacted credential signature".into());
+    }
+
+    // Publish only after the full, validated fixture has been written beside the destination.
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut output =
+        std::fs::File::create_new(&temp).map_err(|_| "could not create temporary recording")?;
+    let written = writeln!(output, "{json}");
+    drop(output);
+    if written.and_then(|_| std::fs::rename(&temp, path)).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err("could not publish recording".into());
+    }
+    Ok(())
+}
+
+fn send_http_live(req: &HttpRequest, timeout_secs: u64) -> Result<HttpResponse, String> {
+    // Keep headers and bodies off the command line. Disable the user's curl config
+    // so it cannot turn on tracing or follow redirects carrying credentials.
+    fn option(config: &mut String, name: &str, value: &str) {
+        config.push_str(name);
+        config.push_str(" = \"");
+        for ch in value.chars() {
+            match ch {
+                '"' => config.push_str("\\\""),
+                '\\' => config.push_str("\\\\"),
+                '\n' => config.push_str("\\n"),
+                '\r' => config.push_str("\\r"),
+                '\t' => config.push_str("\\t"),
+                '\u{000b}' => config.push_str("\\v"),
+                _ => config.push(ch),
+            }
+        }
+        config.push_str("\"\n");
+    }
+    let mut config = String::new();
+    option(&mut config, "url", &req.url);
+    option(
+        &mut config,
+        "request",
+        match req.method {
+            HttpMethod::Get => "GET",
+            HttpMethod::Post => "POST",
+        },
+    );
+    for (name, value) in &req.headers {
+        option(&mut config, "header", &format!("{name}: {value}"));
+    }
+    if let Some(body) = &req.body {
+        let body = std::str::from_utf8(body).map_err(|_| "request body was not UTF-8")?;
+        option(&mut config, "data-binary", body);
+    }
+
+    let mut child = Command::new("curl")
+        .args([
+            "--disable",
+            "--silent",
+            "--globoff",
+            "--proto",
+            "=https",
+            "--max-time",
+        ])
+        .arg(timeout_secs.to_string())
+        .args(["--write-out", "\n%{http_code}", "--config", "-"])
+        .env_remove("FIELDSAFETY_LLM_KEY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "could not launch curl")?;
+    let sent = child
+        .stdin
+        .take()
+        .expect("curl stdin is piped")
+        .write_all(config.as_bytes());
+    let output = child
+        .wait_with_output()
+        .map_err(|_| "could not wait for curl")?;
+    sent.map_err(|_| "could not send request configuration to curl")?;
+    if !output.status.success() {
+        return Err(format!("curl failed with exit status {}", output.status));
+    }
+    let text =
+        std::str::from_utf8(&output.stdout).map_err(|_| "provider response was not UTF-8")?;
+    let (body, code) = text.rsplit_once('\n').ok_or("missing HTTP status")?;
+    Ok(HttpResponse {
+        status: code.parse().map_err(|_| "invalid HTTP status")?,
+        body: body.as_bytes().to_vec(),
+    })
 }
 
 #[test]
@@ -603,83 +806,220 @@ fn p0b_recorded_replay_fixture_is_secret_free_and_passes_all_10_cases() {
 fn live_model_p0b_10_questions_via_env_key() {
     let api_key = std::env::var("FIELDSAFETY_LLM_KEY")
         .expect("set FIELDSAFETY_LLM_KEY to run live-model P0-B validation");
-    let protocol = match std::env::var("FIELDSAFETY_LLM_PROTOCOL")
-        .unwrap_or_else(|_| "openai_chat".into())
-        .as_str()
-    {
-        "openai_responses" => AiProtocolKind::OpenAiResponses,
-        "anthropic" => AiProtocolKind::Anthropic,
-        "gemini" => AiProtocolKind::Gemini,
-        _ => AiProtocolKind::OpenAiChat,
+    assert!(
+        !api_key.trim().is_empty(),
+        "FIELDSAFETY_LLM_KEY must not be empty"
+    );
+    let protocol_name =
+        std::env::var("FIELDSAFETY_LLM_PROTOCOL").unwrap_or_else(|_| "openai_chat".into());
+    let (protocol, default_url) = match protocol_name.as_str() {
+        "openai_chat" => (AiProtocolKind::OpenAiChat, "https://api.openai.com/v1"),
+        "openai_responses" => (AiProtocolKind::OpenAiResponses, "https://api.openai.com/v1"),
+        "anthropic" => (AiProtocolKind::Anthropic, "https://api.anthropic.com/v1"),
+        "gemini" => (
+            AiProtocolKind::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
+        _ => panic!("unsupported FIELDSAFETY_LLM_PROTOCOL"),
     };
-    let base_url = std::env::var("FIELDSAFETY_LLM_BASE_URL")
-        .unwrap_or_else(|_| "https://api.openai.com/v1".into());
-    let model =
-        std::env::var("FIELDSAFETY_LLM_MODEL").unwrap_or_else(|_| "gpt-4o-mini".into());
+    let base_url = std::env::var("FIELDSAFETY_LLM_BASE_URL").unwrap_or_else(|_| default_url.into());
+    let model = std::env::var("FIELDSAFETY_LLM_MODEL").unwrap_or_else(|_| match protocol {
+        AiProtocolKind::OpenAiChat | AiProtocolKind::OpenAiResponses => "gpt-4o-mini".into(),
+        _ => panic!("set FIELDSAFETY_LLM_MODEL when using Anthropic or Gemini"),
+    });
     let ai_cfg = AiConfig {
         protocol,
         base_url,
-        api_key: api_key.clone(),
+        api_key,
         model,
         timeout_secs: 30,
     };
     let env = BenchmarkEnv::load();
-    let mut history = AgentConversation::new();
+    let questions = standard_10_questions(LocaleCode::En);
+    let mut q1_history = AgentConversation::new();
+    let mut suite = ReplaySuite {
+        schema_version: 1,
+        fixture_note: "Live-model replay recording of the 10 P0-B standard questions. Authentication headers and credentials are redacted.".into(),
+        today: env.today,
+        site_id: "hardegsen".into(),
+        model: Some(ai_cfg.model.clone()),
+        cases: Vec::new(),
+    };
 
-    for (id, question, _) in standard_10_questions(LocaleCode::En) {
-        if id != "Q9" {
-            history = AgentConversation::new();
-        }
+    for (idx, (id, question, expected_tool)) in questions.into_iter().enumerate() {
+        let (locale, question, expected_tool) = if id == "Q10" {
+            let (_, question, expected_tool) = standard_10_questions(LocaleCode::De)[idx];
+            (LocaleCode::De, question, expected_tool)
+        } else {
+            (LocaleCode::En, question, expected_tool)
+        };
+        let (mut history, prior_question) = if id == "Q9" {
+            (q1_history.clone(), Some(questions[0].1.to_owned()))
+        } else {
+            (AgentConversation::new(), None)
+        };
+        let mut rounds = Vec::new();
         let metrics = run_copilot_turn_with_transport(
             &env,
-            LocaleCode::En,
+            locale,
             Role::SiteManager,
             &ai_cfg,
             question,
             &mut history,
             |req| {
-                let mut cmd = std::process::Command::new("curl");
-                cmd.arg("-sS")
-                    .arg("-w")
-                    .arg("\n%{http_code}")
-                    .arg("-X")
-                    .arg(match req.method {
-                        HttpMethod::Get => "GET",
-                        HttpMethod::Post => "POST",
-                    })
-                    .arg(&req.url);
-                for (k, v) in &req.headers {
-                    cmd.arg("-H").arg(format!("{k}: {v}"));
-                }
-                if let Some(body) = &req.body {
-                    cmd.arg("--data-binary")
-                        .arg(String::from_utf8_lossy(body).as_ref());
-                }
-                let out = cmd.output().map_err(|e| e.to_string())?;
-                if !out.status.success() {
-                    return Err(redact_secrets(
-                        &String::from_utf8_lossy(&out.stderr),
-                        &[api_key.as_str()],
-                    ));
-                }
-                let text = String::from_utf8_lossy(&out.stdout);
-                let (body, code) = text.rsplit_once('\n').ok_or("missing status")?;
-                Ok(HttpResponse {
-                    status: code.trim().parse().map_err(|_| "bad status".to_owned())?,
-                    body: body.as_bytes().to_vec(),
-                })
+                let resp = send_http_live(req, ai_cfg.timeout_secs)?;
+                rounds.push(ReplayRound::capture(req, &resp)?);
+                Ok(resp)
             },
         );
+        // Provider text, tool arguments and fallback diagnostics may echo credentials.
+        assert!(
+            !metrics.reply.fell_back_offline,
+            "live {id} fell back offline"
+        );
+        assert!(
+            metrics.reply.tool_calls.iter().all(|call| call.ok),
+            "live {id} had a tool failure"
+        );
+        assert!(
+            metrics
+                .reply
+                .tool_calls
+                .iter()
+                .any(|call| call.tool_name == expected_tool),
+            "live {id} did not use {expected_tool}"
+        );
+        assert!(
+            validate_grounding(&metrics.reply.text, &metrics.reply.tool_calls).is_ok(),
+            "live {id} failed grounding"
+        );
+        assert_eq!(
+            rounds.len(),
+            metrics.rounds,
+            "live {id} did not capture all rounds"
+        );
+        assert!(
+            metrics.input_tokens > 0 && metrics.output_tokens > 0,
+            "live {id} missing usage"
+        );
         println!(
-            "{id}: rounds={} latency={}ms in={} out={} total={} fell_back={}",
+            "{id}: rounds={} latency={}ms in={} out={} total={}",
             metrics.rounds,
             metrics.latency_ms,
             metrics.input_tokens,
             metrics.output_tokens,
-            metrics.total_tokens,
-            metrics.reply.fell_back_offline
+            metrics.total_tokens
         );
-        validate_grounding(&metrics.reply.text, &metrics.reply.tool_calls)
-            .unwrap_or_else(|issues| panic!("live {id} failed grounding: {issues:?}"));
+
+        if id == "Q1" {
+            q1_history = history;
+        }
+        suite.cases.push(ReplayCase {
+            id: id.into(),
+            locale,
+            protocol: protocol_name.clone(),
+            question: question.into(),
+            prior_question,
+            expected_tools: vec![expected_tool.into()],
+            latency_ms: metrics.latency_ms,
+            request_headers_redacted: Vec::new(),
+            rounds,
+        });
     }
+
+    let output_path = std::env::var_os("FIELDSAFETY_RECORD_OUT").map_or_else(
+        || {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/ai_replays/standard_10_recorded.json")
+        },
+        std::path::PathBuf::from,
+    );
+    write_recording(&output_path, suite, &ai_cfg.api_key).expect("publish redacted live recording");
+}
+
+#[test]
+fn recording_redacts_headers_payloads_and_metadata_before_writing() {
+    // Stand-ins exercise both exact-value and provider-prefix redaction.
+    let configured_key = "dummy-recording-credential";
+    let prefixed_keys = [
+        concat!("sk", "-fixture-example"),
+        concat!("AI", "zaFixtureExample"),
+    ];
+    let req = HttpRequest::post_json(
+        "https://recording.example.invalid/v1",
+        serde_json::to_vec(&serde_json::json!({"messages": [configured_key, "keep me"]})).unwrap(),
+    )
+    .with_header("Authorization", format!("Bearer {configured_key}"))
+    .with_header("X-Api-Key", "dummy-anthropic-credential")
+    .with_header("x-goog-api-key", "dummy-gemini-credential")
+    .with_header("X-Echo", configured_key);
+    let suite = |body| ReplaySuite {
+        schema_version: 1,
+        fixture_note: "offline recording regression test".into(),
+        today: NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
+        site_id: "hardegsen".into(),
+        model: Some(format!("model {configured_key}")),
+        cases: vec![ReplayCase {
+            id: "Q1".into(),
+            locale: LocaleCode::En,
+            protocol: "openai_chat".into(),
+            question: "Test question".into(),
+            prior_question: None,
+            expected_tools: vec![],
+            latency_ms: 12,
+            request_headers_redacted: vec![],
+            rounds: vec![ReplayRound::capture(&req, &HttpResponse { status: 200, body }).unwrap()],
+        }],
+    };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path =
+        std::env::temp_dir().join(format!("p0b-redaction-{}-{nonce}.json", std::process::id()));
+    let body = serde_json::to_vec(&serde_json::json!({
+        "text": format!("echo {configured_key} {} {}", prefixed_keys[0], prefixed_keys[1]),
+        "metadata": {"api_key": "dummy-unprefixed-credential"},
+        "arguments": serde_json::json!({"api_key": "dummy-nested-credential"}).to_string(),
+        "usage": {"prompt_tokens": 123}
+    }))
+    .unwrap();
+    write_recording(&path, suite(body), configured_key).expect("write scrubbed test recording");
+    let saved = std::fs::read_to_string(&path).expect("read test recording");
+
+    // The final scan fails closed on any remaining prefix, before replacing the file.
+    let bad_body = serde_json::to_vec(&serde_json::json!({"text": concat!("sk", "-")})).unwrap();
+    let denied = write_recording(&path, suite(bad_body), configured_key);
+    let after = std::fs::read_to_string(&path);
+    std::fs::remove_file(&path).expect("remove test recording");
+    assert!(denied.is_err());
+    assert!(after.is_ok_and(|text| text == saved));
+
+    assert!(!contains_secret(&saved, configured_key));
+    let stored: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(stored["model"], "model [REDACTED]");
+    let round = &stored["cases"][0]["rounds"][0];
+    assert_eq!(
+        round["request"]["headers_redacted"],
+        serde_json::json!([
+            ["Content-Type", "application/json"],
+            ["Authorization", "[REDACTED]"],
+            ["X-Api-Key", "[REDACTED]"],
+            ["x-goog-api-key", "[REDACTED]"],
+            ["X-Echo", "[REDACTED]"]
+        ])
+    );
+    assert_eq!(
+        round["request"]["body"]["messages"],
+        serde_json::json!(["[REDACTED]", "keep me"])
+    );
+    assert_eq!(
+        round["body"]["text"],
+        "echo [REDACTED] [REDACTED] [REDACTED]"
+    );
+    assert_eq!(round["body"]["metadata"]["api_key"], "[REDACTED]");
+    let arguments: Value =
+        serde_json::from_str(round["body"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments["api_key"], "[REDACTED]");
+    assert_eq!(round["body"]["usage"]["prompt_tokens"], 123);
 }

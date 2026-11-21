@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fixture_note": "Secret-redacted protocol replay recordings for all 10 P0-B standard questions across OpenAI Chat, OpenAI Responses, Anthropic Messages, and Gemini GenerateContent. All auth headers and API keys are redacted.",
+  "fixture_note": "Synthetic replay fixture for the 10 P0-B standard questions, constructed from the official request and response formats for OpenAI Chat, OpenAI Responses, Anthropic Messages, and Gemini GenerateContent. No live model was used. All authentication headers are redacted. Token counts and latency are estimates pending live-model verification.",
   "today": "2026-12-03",
   "site_id": "hardegsen",
   "cases": [
@@ -11,7 +11,7 @@
       "question": "Can we move Tuesday's blade repair to Wednesday?",
       "prior_question": null,
       "expected_tools": ["assess_task"],
-      "recorded_latency_ms": 1180,
+      "latency_ms": 1180,
       "request_headers_redacted": [
         ["Authorization", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -20,7 +20,7 @@
         {
           "status": 200,
           "body": {
-            "id": "chatcmpl-rec-q01-r1",
+            "id": "chatcmpl-synth-q01-r1",
             "object": "chat.completion",
             "choices": [{
               "index": 0,
@@ -44,7 +44,7 @@
         {
           "status": 200,
           "body": {
-            "id": "chatcmpl-rec-q01-r2",
+            "id": "chatcmpl-synth-q01-r2",
             "object": "chat.completion",
             "choices": [{
               "index": 0,
@@ -66,7 +66,7 @@
       "question": "Can one technician complete two tasks tomorrow?",
       "prior_question": null,
       "expected_tools": ["plan_week"],
-      "recorded_latency_ms": 1340,
+      "latency_ms": 1340,
       "request_headers_redacted": [
         ["Authorization", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -113,7 +113,7 @@
       "question": "When is the earliest safe window for blade repair?",
       "prior_question": null,
       "expected_tools": ["find_windows"],
-      "recorded_latency_ms": 1220,
+      "latency_ms": 1220,
       "request_headers_redacted": [
         ["x-api-key", "[REDACTED]"],
         ["anthropic-version", "2023-06-01"],
@@ -161,7 +161,7 @@
       "question": "Why can we not work after 15:00 today?",
       "prior_question": null,
       "expected_tools": ["hourly_conditions"],
-      "recorded_latency_ms": 1110,
+      "latency_ms": 1110,
       "request_headers_redacted": [
         ["x-goog-api-key", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -209,7 +209,7 @@
       "question": "Which days next week are suitable for crane operation?",
       "prior_question": null,
       "expected_tools": ["plan_week"],
-      "recorded_latency_ms": 1290,
+      "latency_ms": 1290,
       "request_headers_redacted": [
         ["Authorization", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -218,7 +218,7 @@
         {
           "status": 200,
           "body": {
-            "id": "chatcmpl-rec-q05-r1",
+            "id": "chatcmpl-synth-q05-r1",
             "object": "chat.completion",
             "choices": [{
               "index": 0,
@@ -242,7 +242,7 @@
         {
           "status": 200,
           "body": {
-            "id": "chatcmpl-rec-q05-r2",
+            "id": "chatcmpl-synth-q05-r2",
             "object": "chat.completion",
             "choices": [{
               "index": 0,
@@ -264,7 +264,7 @@
       "question": "Which wind farm is best for inspection tomorrow?",
       "prior_question": null,
       "expected_tools": ["compare_sites"],
-      "recorded_latency_ms": 1190,
+      "latency_ms": 1190,
       "request_headers_redacted": [
         ["Authorization", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -311,7 +311,7 @@
       "question": "What does 32% lightning probability mean?",
       "prior_question": null,
       "expected_tools": ["task_requirements", "hourly_conditions"],
-      "recorded_latency_ms": 1410,
+      "latency_ms": 1410,
       "request_headers_redacted": [
         ["x-api-key", "[REDACTED]"],
         ["anthropic-version", "2023-06-01"],
@@ -367,7 +367,7 @@
       "question": "What should I do if thunder starts while working?",
       "prior_question": null,
       "expected_tools": ["safety_guidance"],
-      "recorded_latency_ms": 1050,
+      "latency_ms": 1050,
       "request_headers_redacted": [
         ["x-goog-api-key", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -415,7 +415,7 @@
       "question": "What about Thursday?",
       "prior_question": "Can we move Tuesday's blade repair to Wednesday?",
       "expected_tools": ["assess_task"],
-      "recorded_latency_ms": 1240,
+      "latency_ms": 1240,
       "request_headers_redacted": [
         ["Authorization", "[REDACTED]"],
         ["Content-Type", "application/json"]
@@ -424,7 +424,7 @@
         {
           "status": 200,
           "body": {
-            "id": "chatcmpl-rec-q09-r1",
+            "id": "chatcmpl-synth-q09-r1",
             "object": "chat.completion",
             "choices": [{
               "index": 0,
@@ -448,7 +448,7 @@
         {
           "status": 200,
           "body": {
-            "id": "chatcmpl-rec-q09-r2",
+            "id": "chatcmpl-synth-q09-r2",
             "object": "chat.completion",
             "choices": [{
               "index": 0,
@@ -470,7 +470,7 @@
       "question": "Wann ist das früheste sichere Zeitfenster für die Rotorblattreparatur?",
       "prior_question": null,
       "expected_tools": ["find_windows"],
-      "recorded_latency_ms": 1260,
+      "latency_ms": 1260,
       "request_headers_redacted": [
         ["x-api-key", "[REDACTED]"],
         ["anthropic-version", "2023-06-01"],

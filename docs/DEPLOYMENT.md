@@ -1,6 +1,6 @@
 # Deployment Architecture, Scalability & Cost Model
 
-**Planning snapshot: 2026-11.** FieldSafety keeps safety decisions on each phone. A small serverless relay adds shared production services without becoming a dependency for Go/Delay/NoGo decisions. Costs below are reproducible planning estimates, not a provider quote or a usage-based production invoice.
+**Planning snapshot: 2026-11.** FieldSafety keeps safety decisions on each phone. A small serverless relay adds shared production services without becoming a dependency for Go/Delay/NoGo decisions. All deployment costs are planning estimates. Model usage, latency, and the costs that depend on them are pending live-model verification.
 
 ## On-device deterministic safety core
 
@@ -69,11 +69,11 @@ The relay makes one upstream forecast request per wind farm each hour, writes a 
 
 The upstream workload is O(sites), independent of user count. At 500 sites the schedule creates 12,000 hourly fetches/day whether there are 5,000 or 50,000 technicians. User refresh volume affects relay/cache reads, not the MyWeather&Energy poll count.
 
-## P0-B benchmark and per-query model cost
+## P0-B synthetic benchmark and estimated per-query model cost
 
-The values below come from the 10 cases in [fixtures/ai_replays/standard_10_recorded.json](../fixtures/ai_replays/standard_10_recorded.json). For each question, input and output token usage is summed across both recorded provider rounds; latency is the fixture's recorded latency. The field names differ across the four provider protocols, but each row normalizes to input, output, and total tokens.
+Every latency and token figure below is **estimated from the synthetic fixture, pending live-model verification**. The 10 cases in [fixtures/ai_replays/standard_10_synthetic.json](../fixtures/ai_replays/standard_10_synthetic.json) follow the official formats for all four protocols. Each row sums the example token counts across two synthetic rounds and lists the fixture's illustrative latency.
 
-| P0-B standard question | Latency (ms) | Input tokens, 2 rounds | Output tokens, 2 rounds | Total tokens, 2 rounds |
+| P0-B standard question | Estimated latency (ms) | Estimated input tokens, 2 rounds | Estimated output tokens, 2 rounds | Estimated total tokens, 2 rounds |
 | --- | ---: | ---: | ---: | ---: |
 | Q1 — move Tuesday to Wednesday | 1,180 | 2,530 | 88 | 2,618 |
 | Q2 — one technician, two tasks | 1,340 | 2,635 | 109 | 2,744 |
@@ -87,17 +87,19 @@ The values below come from the 10 cases in [fixtures/ai_replays/standard_10_reco
 | Q10 — multilingual question | 1,260 | 2,770 | 104 | 2,874 |
 | **Average per Copilot query** | **1,229** | **2,738.5** | **95.6** | **2,834.1** |
 
-The 2-round average is the correct billing unit for this tool-calling flow: the model first requests deterministic tool output, then receives it and writes a user-facing answer. For each 1,000 queries, that is **2,738,500 input tokens + 95,600 output tokens = 2,834,100 total tokens**.
+The cost model assumes two rounds per query. The model first requests deterministic tool output, then receives it and writes an answer. For 1,000 queries, estimated usage is **2,738,500 input tokens + 95,600 output tokens = 2,834,100 total tokens**, pending live-model verification.
 
 ### Pricing assumptions, dated 2026-11
 
-Use these rates to reproduce the deck estimate:
+These reference rates and FX assumptions are inputs to the deck estimates, which remain pending live-model verification.
 
 - **Recommended production tier:** $0.15 / 1M input tokens and $0.60 / 1M output tokens. This matches the published GPT-4o mini reference rates in [OpenAI's model pricing](https://developers.openai.com/api/docs/models/gpt-4o-mini); that page marks GPT-4o mini as deprecated, so treat it as the budget benchmark and price a currently supported replacement before deployment. Other “Flash-class” providers may price differently.
-- **High-reasoning planning tier:** $0.80 / 1M input tokens and $4.00 / 1M output tokens. This is a modeled planning rate for a premium small model, not a claim that every model in the tier has that list price. As a price check, [Anthropic's Claude Haiku 4.5 model page](https://platform.claude.com/docs/en/models/haiku-4-5/overview) lists $1 / $5 per MTok; at that published rate the same fixture would be about **$3.22 / 1,000 queries** rather than the illustrative high-tier result below.
+- **High-reasoning planning tier:** $0.80 / 1M input tokens and $4.00 / 1M output tokens are illustrative rates for a premium small model. Applying the published $1 input and $5 output per million tokens on [Anthropic's Claude Haiku 4.5 model page](https://platform.claude.com/docs/en/models/haiku-4-5/overview) gives an estimate of **$3.22 / 1,000 queries**, pending live-model verification.
 - **FX conversion for this estimate:** **$1 = €0.92**, a fixed presentation assumption. It is rounded for budgeting, not a live settlement rate; the ECB's [20 November 2026 reference rate](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) was $1.0990 per €1.
 
-| Query mode / assumed unit rate | Cost / 1,000 queries (USD) | Cost / 1,000 queries (EUR) |
+The following costs use synthetic token estimates and are pending live-model verification.
+
+| Query mode / assumed unit rate | Estimated cost / 1,000 queries (USD) | Estimated cost / 1,000 queries (EUR) |
 | --- | ---: | ---: |
 | Recommended production — $0.15 input / $0.60 output per 1M tokens | **$0.468135** (≈ $0.47) | **€0.430684** (≈ €0.43) |
 | High-reasoning planning tier — $0.80 input / $4.00 output per 1M tokens | **$2.573200** (≈ $2.57) | **€2.367344** (≈ €2.37) |
@@ -107,14 +109,14 @@ Formula: (average_input_tokens × input_rate + average_output_tokens × output_r
 
 ## Monthly operating-cost scenarios
 
-The estimates use the following workload assumptions so a presenter can adjust them directly:
+All monthly costs, including the totals and per-technician figures, are budget estimates. Costs involving the Copilot use synthetic fixture inputs and are pending live-model verification.
 
-- **Copilot activity:** 5 questions/user/workday × 22 workdays = **110 queries/user/month**. Each query is costed using the measured two-round token average above.
+- **Copilot activity:** 5 questions/user/workday × 22 workdays = **110 queries/user/month**. Each query is costed using the synthetic estimate for two rounds above.
 - **Relay + KV:** one Cloudflare Workers Paid account at **$5/month = €4.60/month** using the stated FX assumption. The current [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) sets a $5 monthly minimum; its Paid allowance includes 10 million Worker requests, and [Workers KV pricing](https://developers.cloudflare.com/kv/platform/pricing/) includes 10 million reads/month. This assumes traffic stays within included request, CPU, KV read/write, and storage allowances; monitor and add any overage if it does not.
 - **SMS:** budget one eligible safety-alert delivery per technician per month, with 10% sent by SMS in dead zones: users × 1 alert × 10% × €0.07/SMS. The **€0.07** is a planning assumption, not a carrier quote. [Twilio's Germany pricing page](https://www.twilio.com/en-us/sms/pricing/de) shows $0.112 per outbound segment as of November 2026 and says carrier fees may also apply; reprice this line against the selected SMS route before contracting.
 - **Push:** APNs / FCM delivery charge assumed at **€0**. Taxes, commercial support, SMS carrier surcharges, weather-provider subscription fees, and monitoring products are excluded.
 
-| Monthly scenario | Sites / users / Copilot queries | Relay + KV | Recommended LLM | High-tier LLM | SMS at €0.07 | Push | Total — recommended | €/technician — recommended | Total — high tier | €/technician — high tier | Total — offline queries |
+| Monthly scenario | Sites / users / Copilot queries | Relay + KV | Recommended LLM | High-tier LLM | SMS at €0.07 | Push | Est. total — recommended | Est. €/technician — recommended | Est. total — high tier | Est. €/technician — high tier | Est. total — offline queries |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Pilot | 5 / 30 / 3,300 | €4.60 | €1.42 | €7.81 | €0.21 | €0.00 | **€6.23** | **€0.21** | **€12.62** | **€0.42** | **€4.81** |
 | Regional | 25 / 150 / 16,500 | €4.60 | €7.11 | €39.06 | €1.05 | €0.00 | **€12.76** | **€0.09** | **€44.71** | **€0.30** | **€5.65** |
@@ -125,17 +127,18 @@ The estimates use the following workload assumptions so a presenter can adjust t
 ## Security, privacy, and day-of readiness
 
 - **Key hygiene:** FIELDSAFETY_LLM_KEY is only a local environment variable for an explicitly run live test. Keep it out of the repo, logs, screenshots, and fixtures. The demo stores settings locally on the device; production organization credentials live as relay secrets and are never shipped in a mobile binary.
+- Run the live model test with `FIELDSAFETY_LLM_KEY` in the local environment and `FIELDSAFETY_LLM_MODEL` set to the model under test. Invoke `cargo test -p hackstem-devtools --test copilot_p0b_replay_tests live_model_p0b_10_questions_via_env_key -- --ignored`. Set `FIELDSAFETY_LLM_PROTOCOL` to `openai_chat` (default), `openai_responses`, `anthropic`, or `gemini`. Set `FIELDSAFETY_LLM_BASE_URL` to use a different HTTPS endpoint. The test writes a redacted `fixtures/ai_replays/standard_10_recorded.json` after all ten questions pass. Set `FIELDSAFETY_RECORD_OUT` to save it elsewhere.
 - **Grounded safety answers:** Rust remains authoritative for Go/Delay/NoGo, windows, and numeric conditions. validate_grounding checks the model answer against deterministic tool outputs; an unsupported number or claim falls back to the deterministic offline advisor. The LLM provides intent interpretation and explanatory language, not safety authorization.
 - **Configuration updates:** sign runtime MWE and threshold payloads, validate their schema/version and signature on-device, and retain a known-good configuration for rollback. Site/policy changes can then be deployed without a binary release.
 - **15-minute event cutover:** use [scripts/day-of.md](../scripts/day-of.md): collect the organizer endpoint, auth format, variable catalogue, and thresholds; run mwe-probe; inspect mappings and units; distribute the MWE config; import thresholds with thresholds-import; run supplied technical cases through check-cases; and verify a normal and boundary case on iOS and Android. Keep the mock, Open-Meteo fallback, and cached/offline demo ready if the organizer API is unavailable.
 
 ## Pitch Deck Cost Slide — [€__] Fill-In Reference
 
-Copy these rounded EUR values into the deck. They use the fixed 2026-11 assumptions above: €0.92/USD, €0.07/SMS, 110 Copilot queries/technician/month, and one eligible SMS alert per technician/month with a 10% dead-zone delivery rate.
+Label these rounded EUR values as estimates in the deck. They assume €0.92/USD, €0.07/SMS, 110 Copilot queries per technician per month, and one eligible SMS alert per technician per month with a 10% dead-zone delivery rate.
 
-Cost figures are estimates from the recorded P0-B token averages and stated assumptions. Confirm model, exchange, SMS carrier, weather API, tax, and relay overage pricing when selecting production vendors.
+The Copilot cost figures use synthetic P0-B token estimates and are pending live-model verification. Confirm model, exchange, SMS carrier, weather API, tax, and relay overage pricing when selecting production vendors.
 
-| Pitch figure | Verified EUR value |
+| Pitch figure | Estimated EUR value or forecast call volume |
 | --- | ---: |
 | Recommended tier — 1,000 two-round Copilot queries | **€0.43** |
 | High-reasoning planning tier — 1,000 two-round Copilot queries | **€2.37** |
