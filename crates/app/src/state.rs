@@ -5,6 +5,7 @@ use hackstem_core::agent::{
     AgentConversation, AgentStep, CopilotMessage, CopilotReply, CopilotToolCall, CopilotTurnDriver,
     ConversationTurn, build_copilot_system_prompt, offline_copilot_answer, record_tool_output,
 };
+use hackstem_core::planner::{WeeklyPlan, configured_manager_tasks, plan_week};
 use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
 use hackstem_core::{
     Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
@@ -180,6 +181,7 @@ pub struct AppStore {
     pub site_sheet_open: Signal<bool>,
     pub task_sheet_open: Signal<bool>,
     pub windows_range_7d: Signal<bool>,
+    pub weekly_plan_crew_size: Signal<usize>,
     pub offline_mode: Signal<bool>,
     pub weather_provider: Signal<WeatherProviderKind>,
     pub mwe_config: Signal<MyWeatherEnergyConfig>,
@@ -322,6 +324,7 @@ impl AppStore {
             site_sheet_open: signal(false),
             task_sheet_open: signal(false),
             windows_range_7d: signal(initial_role == Role::SiteManager),
+            weekly_plan_crew_size: signal(1),
             offline_mode: signal(initial_offline),
             weather_provider: signal(initial_provider),
             mwe_config: signal(mwe_config),
@@ -456,6 +459,34 @@ impl AppStore {
             self.selected_hour_index.set(None);
         });
         self.recompute();
+    }
+
+    pub fn set_weekly_plan_crew_size(&self, crew_size: usize) {
+        let clamped = crew_size.clamp(1, 6);
+        if self.weekly_plan_crew_size.get_untracked() != clamped {
+            self.weekly_plan_crew_size.set(clamped);
+        }
+    }
+
+    pub fn compute_weekly_plan(&self) -> WeeklyPlan {
+        let forecast = self.forecast.get();
+        let tasks_cfg = self.tasks_config.get();
+        let crew_size = self.weekly_plan_crew_size.get();
+        let manager_tasks = configured_manager_tasks(&tasks_cfg);
+        let start_date = forecast
+            .hours
+            .first()
+            .map(|hour| hour.local_time.date())
+            .unwrap_or_else(|| {
+                chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid fallback date")
+            });
+        let eval_opts = EvalOptions {
+            now_epoch_ms: reference_now_ms(&forecast),
+            stale_after_hours: self.app_config.with(|c| c.stale_after_hours),
+            post_window_buffer_hours: self.app_config.with(|c| c.post_window_buffer_hours),
+            default_working_hours: Some(self.app_config.with(|c| c.working_hours)),
+        };
+        plan_week(&forecast, &manager_tasks, crew_size, start_date, 7, eval_opts)
     }
 
     pub fn select_task(&self, task: TaskId) {

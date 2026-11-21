@@ -1,20 +1,25 @@
 use std::cmp::Reverse;
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike, Weekday};
+use hackstem_core::planner::{DayPlanSummary, ScheduledTaskSlot, UnscheduledTask};
 use hackstem_core::{
     ExtraMetricCheck, ForecastSeries, HourEvaluation, LocaleCode, MetricCheck, MetricKind,
-    MetricStatus, TaskId, TaskSpec, ThresholdDirection, TimeWindow, WorkingHours, evaluator,
+    MetricStatus, Priority, TaskId, TaskSpec, ThresholdDirection, TimeWindow, WorkingHours,
+    evaluator,
 };
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
-    empty_state, grouped_card, list_divider, section_title, segmented_container, segmented_option,
+    chip_button, empty_state, grouped_card, list_divider, section_title, segmented_container,
+    segmented_option, status_badge,
 };
-use crate::ui::icons::{Icon, dynamic_icon_view};
+use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
-use crate::ui::theme::{caution_tone, go_tone, metric_tone, nogo_tone, text_subtle};
+use crate::ui::theme::{
+    brand_tone, caution_tone, go_tone, metric_tone, neutral_tone, nogo_tone, text_subtle,
+};
 
 use super::decision::{localized, metric_label};
 
@@ -691,6 +696,16 @@ fn block_status(hours: &[HourEvaluation], block: u32) -> Option<MetricStatus> {
 }
 
 fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl IntoElement {
+    let plan = computed(move || store.compute_weekly_plan());
+    let planned_days = computed(move || {
+        plan.with(|plan| {
+            plan.by_day
+                .iter()
+                .filter(|day| !day.slots.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
     let mut header = view().flex_1().flex_row().gap(px(BLOCK_GAP));
     for label in BLOCK_LABELS {
         header = header.child(
@@ -706,6 +721,7 @@ fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl Into
     view()
         .test_id("windows-7d")
         .gap_2()
+        .child(weekly_plan_card(store, plan, planned_days))
         .child(section_title(move || t!("windows_7d_grid_title")).px_1())
         .child(
             grouped_card(20.0)
@@ -738,6 +754,295 @@ fn seven_day_outlook(store: AppStore, days: Memo<Vec<DaySchedule>>) -> impl Into
                         .child(legend_item(store, None)),
                 ),
         )
+}
+
+fn weekly_plan_card(
+    store: AppStore,
+    plan: Memo<hackstem_core::planner::WeeklyPlan>,
+    planned_days: Memo<Vec<DayPlanSummary>>,
+) -> impl IntoElement {
+    view()
+        .gap_2()
+        .child(section_title(move || t!("weekly_plan_section")).px_1())
+        .child(
+            grouped_card(20.0)
+                .test_id("weekly-plan-card")
+                .p(px(14.0))
+                .gap_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    text(move || t!("weekly_plan_title"))
+                                        .text_size(px(16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(move || {
+                                        plan.with(|plan| {
+                                            t!(
+                                                "weekly_plan_summary",
+                                                scheduled = plan.scheduled.len(),
+                                                crews = plan.crew_size
+                                            )
+                                        })
+                                    })
+                                    .text_size(px(12.0))
+                                    .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(weekly_plan_why_button(store, plan)),
+                )
+                .child(weekly_plan_crew_selector(store))
+                .child(when(
+                    move || plan.with(|plan| plan.scheduled.is_empty()),
+                    move || {
+                        text(move || t!("weekly_plan_none_scheduled"))
+                            .test_id("weekly-plan-none-scheduled")
+                            .text_size(px(13.0))
+                            .text_color(move || theme().muted_foreground)
+                    },
+                ))
+                .child(each(
+                    move || planned_days.get(),
+                    |day| day.date,
+                    move |day, _| weekly_plan_day(store, day),
+                ))
+                .child(when(
+                    move || plan.with(|plan| !plan.unscheduled.is_empty()),
+                    move || weekly_plan_unscheduled(store, plan),
+                )),
+        )
+}
+
+fn weekly_plan_why_button(
+    store: AppStore,
+    plan: Memo<hackstem_core::planner::WeeklyPlan>,
+) -> ButtonElement {
+    button()
+        .test_id("weekly-plan-why-btn")
+        .min_h(px(44.0))
+        .px_3()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().secondary)
+        .transition_colors()
+        .duration(FAST_MS)
+        .hover(|style| style.opacity(0.92))
+        .when(!reduce_motion(), |el| el.active(|style| style.opacity(0.8)))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
+        .on_press(move || {
+            let site = store.current_site().name;
+            let (crews, locale) = plan.with(|plan| (plan.crew_size, store.locale.get()));
+            let template = localized(
+                locale,
+                "Explain this week's plan for {site} with {crews} crew(s).",
+                "Erkläre den Wochenplan für {site} mit {crews} Team(s).",
+                "Explica el plan semanal para {site} con {crews} equipo(s).",
+            );
+            let question = template
+                .replace("{site}", &site)
+                .replace("{crews}", &crews.to_string());
+            store.ask_copilot_from_view(question);
+        })
+        .child(icon_view(Icon::Sparkles, 14.0, move || theme().primary))
+        .child(
+            text(move || t!("weekly_plan_why"))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+}
+
+fn weekly_plan_crew_selector(store: AppStore) -> impl IntoElement {
+    view()
+        .test_id("weekly-plan-crew-selector")
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            text(move || t!("weekly_plan_crews"))
+                .flex_1()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(weekly_plan_crew_button(store, 1, "weekly-plan-crew-1"))
+        .child(weekly_plan_crew_button(store, 2, "weekly-plan-crew-2"))
+        .child(weekly_plan_crew_button(store, 3, "weekly-plan-crew-3"))
+}
+
+fn weekly_plan_crew_button(
+    store: AppStore,
+    crew_count: usize,
+    test_id: &'static str,
+) -> ButtonElement {
+    let selected = move || store.weekly_plan_crew_size.get() == crew_count;
+    chip_button(crew_count.to_string(), selected, move || {
+        store.set_weekly_plan_crew_size(crew_count);
+    })
+    .test_id(test_id)
+    .selected(selected)
+    .min_w(px(36.0))
+    .px_2()
+}
+
+fn weekly_plan_day(store: AppStore, day: ReadSignal<DayPlanSummary>) -> impl IntoElement {
+    let date = day.with_untracked(|day| day.date);
+    view()
+        .test_id(&format!("weekly-plan-day-{date}"))
+        .gap_1()
+        .child(
+            text(move || day_label(date, store.locale.get()))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+        .child(each(
+            move || day.with(|day| day.slots.clone()),
+            |slot| slot.task_id.slug().to_owned(),
+            move |slot, _| weekly_plan_slot(store, slot),
+        ))
+}
+
+fn weekly_plan_slot(store: AppStore, slot: ReadSignal<ScheduledTaskSlot>) -> impl IntoElement {
+    let task_id = slot.with_untracked(|slot| slot.task_id.clone());
+    let task_slug = task_id.slug().to_owned();
+    let fallback_name = slot.with_untracked(|slot| slot.task_name.clone());
+    let priority = slot.with_untracked(|slot| slot.priority);
+    view()
+        .test_id(&format!("weekly-plan-slot-{task_slug}"))
+        .p(px(8.0))
+        .gap_2()
+        .rounded(px(12.0))
+        .bg(move || theme().background)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    text(move || {
+                        task_short_localized(&task_id, &fallback_name, store.locale.get())
+                    })
+                    .flex_1()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+                )
+                .child(status_badge(
+                    move || priority_label(priority),
+                    move || priority_tone(priority),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    text(move || slot.with(|slot| window_range(&slot.window, false)))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().foreground)
+                        .tabular_nums(),
+                )
+                .child(when(
+                    move || slot.with(|slot| slot.has_warn),
+                    move || {
+                        view()
+                            .test_id(&format!("weekly-plan-caution-{task_slug}"))
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(icon_view(Icon::TriangleAlert, 13.0, move || {
+                                caution_tone().on_surface
+                            }))
+                            .child(
+                                text(move || t!("windows_with_caution"))
+                                    .text_size(px(11.0))
+                                    .text_color(move || caution_tone().on_surface),
+                            )
+                    },
+                ))
+                .child(status_badge(
+                    move || {
+                        t!(
+                            "weekly_plan_crew_badge",
+                            n = slot.with(|slot| slot.crew_index)
+                        )
+                    },
+                    brand_tone,
+                )),
+        )
+}
+
+fn weekly_plan_unscheduled(
+    store: AppStore,
+    plan: Memo<hackstem_core::planner::WeeklyPlan>,
+) -> impl IntoElement {
+    view()
+        .test_id("weekly-plan-unscheduled")
+        .gap_2()
+        .child(
+            text(move || t!("weekly_plan_unscheduled"))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+        .child(each(
+            move || plan.with(|plan| plan.unscheduled.clone()),
+            |task| task.task_id.slug().to_owned(),
+            move |task, _| unscheduled_task_row(store, task),
+        ))
+}
+
+fn unscheduled_task_row(store: AppStore, task: ReadSignal<UnscheduledTask>) -> impl IntoElement {
+    let task_id = task.with_untracked(|task| task.task_id.clone());
+    let task_slug = task_id.slug().to_owned();
+    let fallback_name = task.with_untracked(|task| task.task_name.clone());
+    view()
+        .test_id(&format!("weekly-plan-unscheduled-{task_slug}"))
+        .gap_1()
+        .child(
+            text(move || task_short_localized(&task_id, &fallback_name, store.locale.get()))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground),
+        )
+        .child(
+            text(move || task.with(|task| task.reason.clone()))
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+fn priority_label(priority: Priority) -> String {
+    match priority {
+        Priority::Critical => t!("weekly_plan_priority_critical"),
+        Priority::High => t!("weekly_plan_priority_high"),
+        Priority::Medium => t!("weekly_plan_priority_medium"),
+    }
+}
+
+fn priority_tone(priority: Priority) -> crate::ui::theme::SemanticTone {
+    match priority {
+        Priority::Critical => nogo_tone(),
+        Priority::High => caution_tone(),
+        Priority::Medium => neutral_tone(),
+    }
 }
 
 fn day_row(store: AppStore, day: ReadSignal<DaySchedule>) -> impl IntoElement {

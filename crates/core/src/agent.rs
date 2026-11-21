@@ -846,7 +846,7 @@ pub fn offline_copilot_answer(
             "plan_week",
             json!({
                 "site": intent.site,
-                "crew_size": 1,
+                "crew_size": extract_crew_size(&lower).unwrap_or(1),
                 "from_date": from_date.to_string(),
                 "days": 7,
             }),
@@ -1135,6 +1135,34 @@ fn is_weekly_plan_query(lower: &str) -> bool {
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+}
+
+fn extract_crew_size(lower: &str) -> Option<usize> {
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for pair in tokens.windows(2) {
+        if let Ok(count) = pair[0].parse::<usize>()
+            && (1..=12).contains(&count)
+            && matches!(
+                pair[1],
+                "crew"
+                    | "crews"
+                    | "team"
+                    | "teams"
+                    | "equipo"
+                    | "equipos"
+                    | "technician"
+                    | "technicians"
+                    | "person"
+                    | "people"
+            )
+        {
+            return Some(count);
+        }
+    }
+    None
 }
 
 fn extract_queried_hour(lower: &str) -> Option<u32> {
