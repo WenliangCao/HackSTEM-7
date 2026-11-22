@@ -23,10 +23,11 @@ Keep the mock, Open-Meteo fallback, and both test devices available throughout. 
 5. **Run organizer technical cases** with `check-cases` (P1-G) using the exact supplied cases:
 
    ```sh
-   cargo run -p hackstem-devtools --bin check-cases -- organizer-cases.json
+   cargo run -p hackstem-devtools --bin check-cases -- organizer-cases.json \
+     --tasks /tmp/tasks.toml --forecast /tmp/forecast-series.json
    ```
 
-   Record pass/fail and any deviation before proceeding.
+   `/tmp/forecast-series.json` must contain the normalized `ForecastSeries` parsed by `MyWeatherEnergyProvider` from the same endpoint and mapping imported on the devices. Check that it covers every case date before running. Record pass/fail and any deviation before proceeding.
 6. **Verify both devices**: inspect at least one normal and one threshold-boundary forecast, confirm hourly labels/units and task recommendations, and capture the requested screenshots. Keep Open-Meteo and the offline fixture fallback ready if the organizer endpoint is unavailable.
 
 ## Troubleshooting
