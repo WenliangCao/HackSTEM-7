@@ -199,6 +199,10 @@ fn parses_explicit_and_relative_working_hour_periods() {
     ] {
         assert_eq!(resolve_time_period(question), Some(expected), "{question}");
     }
+    for question in ["2026-12-18", "2026-12-03", "18.12.2026", "18/12/2026"] {
+        assert_eq!(resolve_time_period(question), None, "{question}");
+    }
+    assert_eq!(resolve_time_period("2026-12-18 08:00-14:00"), Some((8, 14)));
     assert_eq!(resolve_time_period("December 12"), None);
     assert_eq!(resolve_time_period("today"), None);
 }

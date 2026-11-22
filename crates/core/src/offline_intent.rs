@@ -143,8 +143,12 @@ pub fn resolve_time_period(question: &str) -> Option<(u32, u32)> {
     );
 
     let tokens = clock_tokens(question);
+    let date_components = date_component_tokens(question, &tokens);
     let mut hours = Vec::new();
     for (index, (_, _, token)) in tokens.iter().enumerate() {
+        if date_components[index] {
+            continue;
+        }
         let (hour, minute, explicit_clock) = if let Some((hour, minute)) = token.split_once(':') {
             let (Ok(hour), Ok(minute)) = (hour.parse::<u32>(), minute.parse::<u32>()) else {
                 continue;
@@ -667,6 +671,52 @@ fn clock_tokens(question: &str) -> Vec<(usize, usize, String)> {
         ));
     }
     output
+}
+
+fn date_component_tokens(question: &str, tokens: &[(usize, usize, String)]) -> Vec<bool> {
+    let mut components = vec![false; tokens.len()];
+    for index in 0..tokens.len().saturating_sub(2) {
+        let (_, first_end, first) = &tokens[index];
+        let (second_start, second_end, second) = &tokens[index + 1];
+        let (third_start, _, third) = &tokens[index + 2];
+        if ![first, second, third]
+            .iter()
+            .all(|token| token.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+
+        let first_separator = &question[*first_end..*second_start];
+        let second_separator = &question[*second_end..*third_start];
+        let is_iso_date = first.len() == 4
+            && second.len() == 2
+            && third.len() == 2
+            && first_separator == "-"
+            && second_separator == "-"
+            && valid_date(first, second, third);
+        let is_day_first_date = (1..=2).contains(&first.len())
+            && (1..=2).contains(&second.len())
+            && third.len() == 4
+            && matches!(first_separator, "." | "/")
+            && first_separator == second_separator
+            && valid_date(third, second, first);
+
+        if is_iso_date || is_day_first_date {
+            components[index..=index + 2].fill(true);
+        }
+    }
+    components
+}
+
+fn valid_date(year: &str, month: &str, day: &str) -> bool {
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<i32>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    NaiveDate::from_ymd_opt(year, month, day).is_some()
 }
 
 fn find_weekdays(original: &str, normalized: &str) -> Vec<(usize, Weekday)> {
