@@ -271,6 +271,7 @@ impl Surprise {
             self.config.variable_ids["relative_humidity_pct"].clone();
         config.variables.visibility_m = self.config.variable_ids["visibility_m"].clone();
         config.variables.snowfall_cm_h = self.config.variable_ids["snowfall_cm_h"].clone();
+        config.variables.extra.clear();
         config.variables.extra.insert(
             self.extra_variable.clone(),
             self.config.variable_ids[&self.extra_variable].clone(),

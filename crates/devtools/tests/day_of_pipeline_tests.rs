@@ -172,6 +172,10 @@ fn seeded_day_of_pipeline_runs_probe_provider_import_and_cases_for_every_extra()
                 .get(&surprise.extra_variable)
                 .is_some_and(|value| *value > 0.0)
         }));
+        assert!(forecast.hours.iter().all(|hour| {
+            hour.extra.contains_key(&surprise.extra_variable)
+                && hour.extra.keys().all(|key| key == &surprise.extra_variable)
+        }));
 
         let threshold_path = directory.join("thresholds.csv");
         let tasks_path = directory.join("tasks.toml");
