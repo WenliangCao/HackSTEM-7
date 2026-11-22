@@ -1,12 +1,17 @@
+use chrono::NaiveDate;
 use hackstem_core::agent::{
-    AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotToolCall,
+    AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotReply, CopilotToolCall,
     CopilotToolRecord, CopilotTurnDriver, MAX_CONVERSATION_TURNS, MAX_TOOL_ROUNDS,
     TODAY_SNAPSHOT_ID, claims_work_can_start, format_offline_reply_from_tools,
-    split_recommendations, validate_grounding, validate_grounding_with_question,
+    offline_copilot_answer, split_recommendations, validate_grounding,
+    validate_grounding_with_question,
 };
-use hackstem_core::model::{Action, LocaleCode};
+use hackstem_core::config::{EMBEDDED_TASKS_TOML, TasksConfig};
+use hackstem_core::model::{Action, EvalOptions, ForecastSeries, LocaleCode, Role, Site, TaskId};
 use hackstem_core::tool_types::{ToolExecutionOutput, ToolSpecDescriptor};
+use hackstem_core::tools::ToolContext;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn record(verdict: Option<Action>) -> CopilotToolRecord {
     CopilotToolRecord {
@@ -48,6 +53,112 @@ fn call() -> CopilotToolCall {
         name: "assess_task".into(),
         arguments: json!({"task":"blade_repair","site":"north","date":"2026-12-03"}),
     }
+}
+
+#[test]
+fn old_copilot_reply_json_defaults_verdict_lines() {
+    let reply: CopilotReply = serde_json::from_value(json!({
+        "text": "legacy reply",
+        "source_label": "mock",
+        "verdict": "go",
+        "tool_calls": [],
+        "fell_back_offline": false,
+        "fallback_reason": null
+    }))
+    .unwrap();
+    assert!(reply.verdict_lines.is_empty());
+}
+
+#[test]
+fn offline_format_and_advisor_extract_distinct_successful_assessments() {
+    let mut first = record(Some(Action::Delay));
+    first.summary = "Wait · Blade repair · Thu 2026-12-03 08:00–16:00".into();
+    let mut duplicate = first.clone();
+    duplicate.id = "result-2".into();
+    let mut ignored_tool = first.clone();
+    ignored_tool.id = "result-3".into();
+    ignored_tool.tool_name = "hourly_conditions".into();
+    let mut ignored_failure = first.clone();
+    ignored_failure.id = "result-4".into();
+    ignored_failure.ok = false;
+    let records = vec![ignored_tool, first.clone(), duplicate, ignored_failure];
+    let expected = vec![first.summary.clone()];
+    let formatted = format_offline_reply_from_tools(LocaleCode::En, &records, None);
+    assert_eq!(formatted.verdict_lines, expected);
+
+    let sites = Vec::new();
+    let forecasts = BTreeMap::new();
+    let default_task = TaskId::BladeDelaminationRepair;
+    let tasks: TasksConfig = toml::from_str(EMBEDDED_TASKS_TOML).unwrap();
+    let ctx = ToolContext {
+        sites: &sites,
+        forecasts: &forecasts,
+        default_site_id: "hardegsen",
+        default_task_id: &default_task,
+        tasks: &tasks,
+        role: Role::SiteTechnician,
+        locale: LocaleCode::En,
+        today: NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
+        eval_options: EvalOptions::new(0),
+    };
+    let from_advisor = offline_copilot_answer(
+        "Can I work today?",
+        &ctx,
+        &AgentConversation::new(),
+        &records,
+        Some("network unavailable".into()),
+    );
+    assert_eq!(from_advisor.verdict_lines, expected);
+}
+
+#[test]
+fn offline_advisor_builds_verdict_lines_from_its_assessment_tool_call() {
+    let site = Site {
+        id: "hardegsen".into(),
+        name: "Hardegsen Wind Farm".into(),
+        lat: 51.65,
+        lon: 9.83,
+        timezone: "Europe/Berlin".into(),
+    };
+    let sites = vec![site.clone()];
+    let forecasts = BTreeMap::from([(
+        site.id.clone(),
+        ForecastSeries {
+            site,
+            source: "fixture".into(),
+            fetched_at_epoch_ms: 0,
+            hours: Vec::new(),
+        },
+    )]);
+    let default_task = TaskId::BladeDelaminationRepair;
+    let tasks: TasksConfig = toml::from_str(EMBEDDED_TASKS_TOML).unwrap();
+    let ctx = ToolContext {
+        sites: &sites,
+        forecasts: &forecasts,
+        default_site_id: "hardegsen",
+        default_task_id: &default_task,
+        tasks: &tasks,
+        role: Role::SiteTechnician,
+        locale: LocaleCode::En,
+        today: NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
+        eval_options: EvalOptions::new(0),
+    };
+
+    let reply = offline_copilot_answer(
+        "Can I start blade repair at 15:00?",
+        &ctx,
+        &AgentConversation::new(),
+        &[],
+        None,
+    );
+    let assessments: Vec<_> = reply
+        .tool_calls
+        .iter()
+        .filter(|record| record.ok && record.tool_name == "assess_task")
+        .map(|record| record.summary.clone())
+        .collect();
+    assert!(!assessments.is_empty());
+    assert_eq!(reply.verdict_lines, assessments);
 }
 
 #[test]
@@ -390,6 +501,10 @@ fn toolless_answer_is_grounded_by_the_snapshot_and_gets_a_rust_verdict_line() {
     );
     assert!(!reply.text.contains("RECOMMEND"));
     assert_eq!(reply.verdict, Some(Action::Delay));
+    assert_eq!(
+        reply.verdict_lines,
+        ["Wait · Blade repair · Thu 2026-12-03 08:00–16:00"]
+    );
     assert_eq!(reply.tool_calls.len(), 1);
 }
 
@@ -426,6 +541,13 @@ fn recommended_windows_are_reassessed_and_must_be_go() {
         reply
             .text
             .contains("Go · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)")
+    );
+    assert_eq!(
+        reply.verdict_lines,
+        [
+            "Wait · Blade repair · Thu 2026-12-03 08:00–16:00",
+            "Go · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)"
+        ]
     );
 
     let mut rejected = driver_with_snapshot(Action::NoGo);

@@ -692,7 +692,7 @@ fn multiline_field(
 
 fn weather_display_name(kind: WeatherProviderKind) -> &'static str {
     match kind {
-        WeatherProviderKind::Fixture => "Hardegsen Demo",
+        WeatherProviderKind::Fixture => "Hardegsen",
         WeatherProviderKind::OpenMeteo => "Open-Meteo ICON-D2",
         WeatherProviderKind::MyWeatherEnergy => "MyWeather&Energy",
     }

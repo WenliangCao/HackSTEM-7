@@ -177,6 +177,14 @@ pub struct ChatMessage {
     pub text: SharedString,
     pub source: SharedString,
     pub verdict: Option<Action>,
+    pub verdict_lines: Vec<String>,
+    pub tool_cards: Vec<ToolCardEntry>,
+    pub fallback_notice: Option<SharedString>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatMessageDetails {
+    pub verdict_lines: Vec<String>,
     pub tool_cards: Vec<ToolCardEntry>,
     pub fallback_notice: Option<SharedString>,
 }
@@ -1299,13 +1307,16 @@ impl AppStore {
             } else {
                 None
             };
-            store.push_chat_with_tools(
+            store.push_chat_with_verdict_lines(
                 false,
                 reply.text,
                 SharedString::from(reply.source_label),
                 reply.verdict,
-                cards,
-                notice,
+                ChatMessageDetails {
+                    verdict_lines: reply.verdict_lines,
+                    tool_cards: cards,
+                    fallback_notice: notice,
+                },
             );
         };
 
@@ -1708,6 +1719,27 @@ impl AppStore {
         tool_cards: Vec<ToolCardEntry>,
         fallback_notice: Option<SharedString>,
     ) {
+        self.push_chat_with_verdict_lines(
+            is_user,
+            text,
+            source,
+            verdict,
+            ChatMessageDetails {
+                tool_cards,
+                fallback_notice,
+                ..ChatMessageDetails::default()
+            },
+        );
+    }
+
+    pub fn push_chat_with_verdict_lines(
+        &self,
+        is_user: bool,
+        text: String,
+        source: SharedString,
+        verdict: Option<Action>,
+        details: ChatMessageDetails,
+    ) {
         let id = self.next_id();
         self.chat_messages.update(|list| {
             list.push(ChatMessage {
@@ -1716,8 +1748,9 @@ impl AppStore {
                 text: text.into(),
                 source,
                 verdict,
-                tool_cards,
-                fallback_notice,
+                verdict_lines: details.verdict_lines,
+                tool_cards: details.tool_cards,
+                fallback_notice: details.fallback_notice,
             });
         });
     }

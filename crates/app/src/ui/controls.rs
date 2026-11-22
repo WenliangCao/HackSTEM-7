@@ -10,7 +10,7 @@ use nsh_core::{element::Spring, prelude::*};
 use crate::ui::icons::{Icon, dynamic_icon_tile, icon_view};
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
 use crate::ui::theme::{
-    SemanticTone, grabber_color, primary_button_bg, primary_button_fg, switch_thumb,
+    SemanticTone, brand_tone, grabber_color, primary_button_bg, primary_button_fg, switch_thumb,
     switch_track_off, text_subtle,
 };
 
@@ -346,9 +346,37 @@ pub fn collapsible_section(
     trigger: impl IntoElement,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    collapsible_region(move || expanded.get(), trigger, content)
+}
+
+pub fn collapsible_trigger(
+    expanded: impl Fn() -> bool + Copy + 'static,
+    test_id: &str,
+    accessibility_label: impl Fn() -> Option<SharedString> + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> View {
+    view()
+        .test_id(test_id)
+        .role(AccessibilityRole::Button)
+        .optional_label(accessibility_label)
+        .accessibility_state(move || AccessibilityState {
+            selected: expanded(),
+            expanded: Some(expanded()),
+            ..AccessibilityState::default()
+        })
+        .on_press(on_press)
+        .child(content)
+}
+
+pub fn collapsible_region(
+    expanded: impl Fn() -> bool + Copy + 'static,
+    trigger: impl IntoElement,
+    content: impl IntoElement,
+) -> impl IntoElement {
     // The closed reveal region stays in the tree at height zero, so this root must not add a gap.
     collapsible()
-        .open(move || expanded.get())
+        .open(expanded)
         .reveal(true)
         .reveal_spring(Some(Spring::new(FAST_MS)))
         .content(content)
@@ -384,6 +412,36 @@ pub fn status_badge_with_icon(
             tone().on_surface
         }))
         .child(badge_label(label, tone))
+}
+
+pub fn assistant_verdict_row(
+    status_label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    tone: impl Fn() -> SemanticTone + Copy + 'static,
+    recommended: impl Fn() -> bool + Copy + 'static,
+    recommended_label: impl Fn() -> SharedString + Copy + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(status_badge(status_label, tone))
+        .child(
+            text(detail)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_sm()
+                .line_height(px(20.0))
+                .text_color(move || theme().foreground),
+        )
+        .child(when(recommended, move || {
+            status_badge_with_icon(
+                recommended_label(),
+                || crate::ui::icons::Icon::Check,
+                brand_tone,
+            )
+        }))
 }
 
 fn badge_root(tone: impl Fn() -> SemanticTone + Copy + 'static) -> View {

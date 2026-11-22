@@ -314,6 +314,17 @@ fn all_tools_cover_assessment_windows_plan_and_site_comparison() {
     assert!(windows.ok);
     assert!(windows.data["window_count"].as_u64().unwrap() >= 7);
     assert!(windows.data["earliest_window"].is_object());
+    assert!(
+        windows
+            .title(LocaleCode::En)
+            .contains("Blade delamination repair")
+    );
+    assert!(
+        windows
+            .title(LocaleCode::De)
+            .contains("Rotorblattreparatur")
+    );
+    assert!(windows.title(LocaleCode::Es).contains("Reparación de pala"));
 
     let week_plan = execute_tool(
         "plan_week",
