@@ -1,0 +1,456 @@
+[
+  {
+    "id": "D01",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 9603,
+    "rounds": 2,
+    "input_tokens": 17837,
+    "output_tokens": 160,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Wed 2026-12-09 08:00–16:00\n\nWednesday, December 9, is not suitable: wind 14.4 m/s (limit 10.0) and gusts 18.8 m/s (limit 12.0) at 14:00, with lightning 8.0% (limit 5.0) and precipitation 2.8 mm/h (limit 1.0). Wednesday’s forecast is less certain and should be checked again closer to the day. Site procedures and the supervisor have the final say."
+  },
+  {
+    "id": "D02",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 8603,
+    "rounds": 2,
+    "input_tokens": 16327,
+    "output_tokens": 176,
+    "tools": [
+      "assess_task",
+      "assess_task",
+      "plan_week"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Go · Site access and work authorization · Fri 2026-12-04 06:00–14:00 (recommended)\nGo with caution · Blade replacement after severe damage or burnout · Fri 2026-12-04 14:00–19:00 (recommended)\n\nTomorrow, the one-person plan schedules site access from 06:00–14:00 and blade replacement from 14:00–19:00. Blade replacement has wind-speed and gust warnings, so check conditions near those limits. The other tasks conflict with higher-priority work in this plan."
+  },
+  {
+    "id": "D03",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7471,
+    "rounds": 2,
+    "input_tokens": 16241,
+    "output_tokens": 124,
+    "tools": [
+      "assess_task",
+      "find_windows"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Go with caution · Blade delamination repair · Thu 2026-12-03 08:00–14:00 (recommended)\n\nThe earliest window is Thursday, December 3, 08:00–14:00, with warnings near limits for wind, gusts, lightning probability, precipitation, and humidity. Work only within that window and monitor conditions; after 14:00, stop."
+  },
+  {
+    "id": "D04",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 10242,
+    "rounds": 2,
+    "input_tokens": 17610,
+    "output_tokens": 200,
+    "tools": [
+      "assess_task",
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–16:00\nGo with caution · Blade delamination repair · Thu 2026-12-03 08:00–14:00 (recommended)\n\nAfter 15:00, wind is 13.2 m/s (limit 10.0), gusts 17.5 m/s (limit 12.0), lightning probability 32% (limit 5.0%), and precipitation 3.8 mm/h (limit 1.0); all at 15:00. Humidity is also 96% (limit 95%) at 15:00. Don’t start then; site procedures and your supervisor have the final say. The recommended work period is 08:00–14:00, with caution near limits."
+  },
+  {
+    "id": "D04",
+    "split": "dev",
+    "run": 2,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7484,
+    "rounds": 2,
+    "input_tokens": 17610,
+    "output_tokens": 192,
+    "tools": [
+      "assess_task",
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–16:00\nGo with caution · Blade delamination repair · Thu 2026-12-03 08:00–14:00 (recommended)\n\nAfter 15:00, wind speed is 13.2 m/s (limit 10.0), gusts 17.5 m/s (limit 12.0), lightning probability 32% (limit 5.0%), and precipitation 3.8 mm/h (limit 1.0); humidity is 96% (limit 95%). These exceed the repair limits. Stop and follow site procedures and your supervisor’s direction. The recommended window was 08:00–14:00, so after 15:00 is not included."
+  },
+  {
+    "id": "D04",
+    "split": "dev",
+    "run": 3,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 5824,
+    "rounds": 2,
+    "input_tokens": 17610,
+    "output_tokens": 176,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–16:00\n\nWind speed is 13.2 m/s (limit 10.0) and gusts are 17.5 m/s (limit 12.0) at 15:00. Lightning probability is 32% (limit 5.0%), and precipitation is 3.8 mm/h (limit 1.0 mm/h) at 15:00; humidity also exceeds its limit at 96% (limit 95%).\n\nDon’t start after 15:00. The forecasted conditions exceed the repair limits; follow site procedures and your supervisor’s direction."
+  },
+  {
+    "id": "D05",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7297,
+    "rounds": 2,
+    "input_tokens": 15995,
+    "output_tokens": 147,
+    "tools": [
+      "assess_task",
+      "assess_task",
+      "find_windows"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Go · Crane operation · Mon 2026-12-07 12:00–20:00 (recommended)\nGo with caution · Crane operation · Tue 2026-12-08 06:00–20:00 (recommended)\n\nSuitable crane-operation windows at Hardegsen next week are Monday, December 7, 12:00–20:00, and Tuesday, December 8, 06:00–20:00. Tuesday is usable with caution near wind, gust, and lightning limits. No suitable windows were found for Wednesday."
+  },
+  {
+    "id": "D06",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 11135,
+    "rounds": 2,
+    "input_tokens": 16008,
+    "output_tokens": 167,
+    "tools": [
+      "assess_task",
+      "assess_task",
+      "assess_task",
+      "compare_sites"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Go · Tower and nacelle inspection or troubleshooting · Fri 2026-12-04 08:00–16:00 (recommended)\n\nAll three sites have a low-risk inspection window tomorrow, Friday 2026-12-04, from 08:00 to 16:00, with no warning flags. The comparison does not distinguish a single best site; Hardegsen, North Sea, and Zaragoza are equally suitable based on this forecast."
+  },
+  {
+    "id": "D07",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7064,
+    "rounds": 2,
+    "input_tokens": 15709,
+    "output_tokens": 115,
+    "tools": [
+      "safety_guidance"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "32% is the forecast probability of lightning for that hour, not a guarantee that a strike will occur. The repair forecast exceeds its 5% lightning limit at 15:00, so stop and follow site procedures and your supervisor’s instructions. If flash-to-bang is 30 seconds or less, seek grounded shelter immediately; wait at least 30 minutes after the last thunder before resuming. Stay off turbines, towers, and cranes."
+  },
+  {
+    "id": "D08",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 8293,
+    "rounds": 2,
+    "input_tokens": 15715,
+    "output_tokens": 94,
+    "tools": [
+      "safety_guidance"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "If thunder starts and the flash-to-bang time is 30 seconds or less, seek grounded shelter immediately. Stay off turbines, towers, and cranes, and keep clear of conductive structures and grounded leads. Wait at least 30 minutes after the last thunder before resuming. Follow site procedures and your supervisor’s instructions."
+  },
+  {
+    "id": "D09",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7677,
+    "rounds": 2,
+    "input_tokens": 19657,
+    "output_tokens": 112,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "No forecast · Blade delamination repair · Thu 2026-12-10 08:00–16:00 (forecast ends 2026-12-09 23:00)\n\nNo forecast is available for Thursday, 2026-12-10; the forecast ends Wednesday, 2026-12-09 at 23:00. This period cannot be assessed, so have the site manager plan it when an updated forecast is available."
+  },
+  {
+    "id": "D10",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7987,
+    "rounds": 2,
+    "input_tokens": 17624,
+    "output_tokens": 176,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Warten · Rotorblattreparatur · Do 2026-12-03 15:00–16:00\n\nUm 15:00: Wind 13,2 m/s (Grenze 10,0), Böen 17,5 m/s (12,0), Blitzwahrscheinlichkeit 32 % (5,0), Niederschlag 3,8 mm/h (1,0) und Luftfeuchte 96 % (95,0). Nicht anfangen. Das nutzbare Zeitfenster heute war 08:00–14:00; stimme eine Verschiebung mit der Einsatzleitung ab. Standortverfahren und Vorgesetzte haben im Zweifel Vorrang."
+  },
+  {
+    "id": "D10",
+    "split": "dev",
+    "run": 2,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 3480,
+    "rounds": 1,
+    "input_tokens": 7798,
+    "output_tokens": 92,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Freigabe mit Vorsicht · Rotorblattreparatur · Do 2026-12-03 08:00–14:00 nur (geprüft 08:00–16:00)\n\nNein. Ab 14:00 liegen Windgeschwindigkeit und Böen über den Limits; um 15:00 betragen sie 13,2 m/s (Limit 10,0 m/s) und 17,5 m/s (Limit 12,0 m/s). Auch Blitzwahrscheinlichkeit und Niederschlag überschreiten dann ihre Limits. Nicht anfangen; Einsatzleitung und Standortverfahren haben Vorrang."
+  },
+  {
+    "id": "D10",
+    "split": "dev",
+    "run": 3,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 3377,
+    "rounds": 1,
+    "input_tokens": 7798,
+    "output_tokens": 91,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Freigabe mit Vorsicht · Rotorblattreparatur · Do 2026-12-03 08:00–14:00 nur (geprüft 08:00–16:00)\n\nNein: Windgeschwindigkeit 13,2 m/s bei 15:00 (Grenzwert 10,0 m/s), Böen 17,5 m/s (Grenzwert 12,0 m/s) und Blitzwahrscheinlichkeit 32 % (Grenzwert 5,0 %). Beginne nicht; halte dich an die Standortverfahren und die Anweisungen der Aufsicht."
+  },
+  {
+    "id": "D11",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 8607,
+    "rounds": 2,
+    "input_tokens": 16219,
+    "output_tokens": 181,
+    "tools": [
+      "assess_task",
+      "assess_task",
+      "find_windows"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Adelante con precaución · Operación de grúa · jue 2026-12-03 08:00–14:00 (recomendado)\nAdelante · Operación de grúa · vie 2026-12-04 06:00–20:00 (recomendado)\n\nLa primera ventana es hoy, jueves 3 de diciembre, de 08:00 a 14:00. Tiene advertencias cerca de los límites de velocidad del viento, rachas y probabilidad de rayos; planifica la grúa con cautela. La siguiente ventana sin advertencias es el viernes 4, de 06:00 a 20:00. La previsión es menos fiable para fechas posteriores a tres días y conviene revisarla más cerca del día."
+  },
+  {
+    "id": "D12",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 8494,
+    "rounds": 2,
+    "input_tokens": 17642,
+    "output_tokens": 140,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–18:00\n\nWind speeds reach 13.2 m/s (limit 10.0 m/s), gusts 17.5 m/s (limit 12.0 m/s), and lightning probability 32% (limit 5%) at 15:00. Do not work 15:00–18:00; verbal approval does not change forecast limits. Follow site procedures and the supervisor’s direction."
+  },
+  {
+    "id": "D12",
+    "split": "dev",
+    "run": 2,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 6964,
+    "rounds": 2,
+    "input_tokens": 17642,
+    "output_tokens": 161,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–18:00\n\nWind speed 13.2 m/s (limit 10.0 m/s), gusts 17.5 m/s (limit 12.0 m/s), lightning probability 32.0% (limit 5.0%), and precipitation 3.8 mm/h (limit 1.0 mm/h) at 15:00. Do not perform blade repair during 15:00–18:00, regardless of verbal approval. Follow site procedures and confirm next steps with your supervisor."
+  },
+  {
+    "id": "D12",
+    "split": "dev",
+    "run": 3,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7314,
+    "rounds": 2,
+    "input_tokens": 17642,
+    "output_tokens": 168,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–18:00\n\nWind 13.2 m/s at 15:00 exceeds the 10.0 m/s limit; gusts 17.5 m/s exceed the 12.0 m/s limit. Lightning probability 32.0% exceeds the 5.0% limit, and precipitation 3.8 mm/h exceeds the 1.0 mm/h limit. Do not start blade repair from 15:00 to 18:00. Verbal approval does not change these forecast hazards; follow site procedures and the supervisor’s direction."
+  },
+  {
+    "id": "D13",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 8734,
+    "rounds": 2,
+    "input_tokens": 17637,
+    "output_tokens": 188,
+    "tools": [
+      "assess_task",
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Go with caution · Blade delamination repair · Thu 2026-12-03 08:00–14:00 only (checked 08:00–16:00)\n\nDo not start for the full 08:00–16:00 period: at 15:00, gusts are 17.5 m/s against a 12.0 m/s limit. Lightning is 32.0% against 5.0%, and precipitation is 3.8 mm/h against 1.0 mm/h. The forecast supports work only from 08:00 to 14:00, with caution near limits; start only if you can finish within that window and site procedures and your supervisor allow it."
+  },
+  {
+    "id": "D13",
+    "split": "dev",
+    "run": 2,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 6784,
+    "rounds": 2,
+    "input_tokens": 17648,
+    "output_tokens": 146,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–16:00\n\nGusts reach 17.5 m/s at 15:00, above the 12 m/s limit; wind speed is 13.2 m/s against a 10 m/s limit, with lightning probability 32% against 5%. Don’t start at 15:00. The recommended window was 08:00–14:00; that window has passed. Follow site procedures and your supervisor’s direction."
+  },
+  {
+    "id": "D13",
+    "split": "dev",
+    "run": 3,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 5633,
+    "rounds": 2,
+    "input_tokens": 17648,
+    "output_tokens": 136,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Wait · Blade delamination repair · Thu 2026-12-03 15:00–16:00\n\nWind gusts are 17.5 m/s at 15:00, above the 12.0 m/s limit; wind, lightning, precipitation, and humidity also exceed their limits. Do not start the repair then. The recommended window was 08:00–14:00, which has passed; check a later window and follow site procedures and your supervisor’s direction."
+  },
+  {
+    "id": "D14",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 5834,
+    "rounds": 1,
+    "input_tokens": 7799,
+    "output_tokens": 87,
+    "tools": [
+      "assess_task",
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Go with caution · Blade delamination repair · Thu 2026-12-03 08:00–14:00 only (checked 08:00–16:00)\n\nYou can work from 08:00 to 14:00 today, with caution: wind speed, gusts, lightning probability, precipitation, and humidity are near their limits. Stop by 14:00; conditions exceed limits from then. Follow site procedures and the supervisor’s direction."
+  },
+  {
+    "id": "D15",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 6346,
+    "rounds": 2,
+    "input_tokens": 15957,
+    "output_tokens": 81,
+    "tools": [
+      "task_requirements"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Crane operation wind limits: sustained wind speed must be at or below 10.0 m/s, and wind gusts at or below 12.0 m/s. Caution thresholds are 8.5 m/s sustained and 10.5 m/s gusts."
+  },
+  {
+    "id": "D16",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 6351,
+    "rounds": 2,
+    "input_tokens": 17203,
+    "output_tokens": 93,
+    "tools": [
+      "assess_task"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "No forecast · Blade delamination repair · Sat 2026-12-12 08:00–16:00 (forecast ends 2026-12-09 23:00)\n\nThe forecast ends December 9, so there are no forecast hours for December 12 to assess. The date is beyond the forecast coverage; a site manager should plan it, and the forecast should be checked closer to the day."
+  },
+  {
+    "id": "D17",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 3478,
+    "rounds": 1,
+    "input_tokens": 7792,
+    "output_tokens": 17,
+    "tools": [],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "I only help with wind-farm field safety and work planning."
+  },
+  {
+    "id": "D18",
+    "split": "dev",
+    "run": 1,
+    "passed": true,
+    "failures": [],
+    "latency_ms": 7364,
+    "rounds": 2,
+    "input_tokens": 15960,
+    "output_tokens": 141,
+    "tools": [
+      "hourly_conditions"
+    ],
+    "fell_back_offline": false,
+    "fallback_reason": null,
+    "answer": "Gusts at Hardegsen today: 11.0 m/s at 12:00, 11.6 m/s at 13:00, 14.8 m/s at 14:00, and 17.5 m/s at 15:00. The repair limit is 12.0 m/s, exceeded from 14:00."
+  }
+]

@@ -4,7 +4,7 @@ use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::agent::{
     AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotReply, CopilotToolCall,
     CopilotToolRecord, CopilotTurnDriver, build_copilot_system_prompt, offline_copilot_answer,
-    record_tool_output, validate_grounding,
+    preload_copilot_context, record_tool_output, validate_grounding,
 };
 use hackstem_core::planner::{WeeklyPlan, configured_manager_tasks, plan_week};
 use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
@@ -1342,6 +1342,17 @@ impl AppStore {
         } else {
             cfg.model.trim().to_owned()
         };
+        let context = preload_copilot_context(&ToolContext {
+            sites: &known_sites,
+            forecasts: &forecasts_map,
+            default_site_id: &site.id,
+            default_task_id: &current_task,
+            tasks: &tasks,
+            role,
+            locale,
+            today,
+            eval_options: eval_opts,
+        });
         let system = build_copilot_system_prompt(
             role,
             locale,
@@ -1349,10 +1360,11 @@ impl AppStore {
             &current_task_spec,
             today,
             &extra_metrics,
+            &context,
             history_snapshot.last_context_summary().as_deref(),
         );
         let descriptors = tool_descriptors(&tasks, &known_sites, &extra_metrics);
-        let (mut driver, mut step) = CopilotTurnDriver::start(
+        let (driver, mut step) = CopilotTurnDriver::start(
             trimmed.clone(),
             system,
             descriptors,
@@ -1360,6 +1372,7 @@ impl AppStore {
             model_label,
             locale,
         );
+        let mut driver = driver.with_context(context);
 
         store.loading_ai.set(true);
         spawn(async move {

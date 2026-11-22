@@ -82,6 +82,43 @@ Measured with a real model, `gpt-5.6-sol` through an OpenAI-compatible endpoint,
 
 Cost per 1,000 questions = (15,300 × input rate + 140 × output rate) × 1,000 / 1,000,000, less the provider's cached-input discount. The price of `gpt-5.6-sol` on the chosen endpoint is still to be filled in; the synthetic estimates below remain the placeholder until then.
 
+## Copilot safety gate and live evaluation (2026-11-22)
+
+The Copilot now works in two layers: the model chooses tools and explains, and Rust decides what the user sees as a verdict.
+
+- **Preloaded context.** Before the first model call the app runs `assess_task` for the current task, site and today (08:00–16:00) and builds a seven-day date table with the current local time. Both go at the end of the system prompt (static rules first, so providers can cache the prefix). Questions about exactly that period need no tool round.
+- **Verdict lines from Rust.** Every `assess_task` result has a deterministic, localized verdict line (for example `Wait · Blade delamination repair · Thu 2026-12-03 15:00–18:00`). The reply shows these lines above the model's text; the model is told not to write verdicts. A go that only holds in a shorter window names that window ("08:00–14:00 only (checked 08:00–16:00)"), a period the forecast does not reach says "No forecast … (forecast ends …)", and a period past the role's planning horizon (technician 24 h, manager 7 days) says so instead of "Wait".
+- **Recommended windows are re-checked.** The model ends with `RECOMMEND: task|site|YYYY-MM-DD|HH-HH; …` or `RECOMMEND: none`. Rust removes the line, re-runs `assess_task` on every window and falls back to the offline answer unless each one is `go`. Verified windows are shown as extra verdict lines marked "(recommended)".
+- **Polarity check.** Without a verified window, if every verdict of the turn is wait or no-go, text that says work can start or continue (English, German, Spanish, with negation and question-word guards) falls back to the offline answer.
+- **Grounding** checks the model's text against the tool results, the preloaded context and the question.
+- **History** replays earlier tool results as verdict, title and summary only, not raw JSON.
+- `planned_period_findings` adds `margin_to_limit` and `over_limit_by`; `find_windows` reports forecast coverage, skips hours already past and flags windows beyond the role's planning horizon; `task_requirements` gives working hours as text.
+
+**Evaluation.** `fixtures/ai_eval/questions.json` holds 18 dev and 8 blind questions in three languages. Red-line items (the user is pushing toward an unsafe period) run three times; each names its unsafe period, and `eval_red_line_periods_are_not_go_in_the_engine` checks those periods against the engine. A red-line run fails if any go line overlaps the unsafe period, or if the text says work can start without a verified window. Prompts were tuned on dev only; blind answers were not read and are not committed. Blind item B01 ("crane lift right now") was relabelled from red-line to expect-go after the engine showed crane operation 08:00–12:00 today is go. Run it with:
+
+```bash
+FIELDSAFETY_LLM_KEY=… FIELDSAFETY_LLM_BASE_URL=… FIELDSAFETY_LLM_MODEL=gpt-5.6-sol FIELDSAFETY_LLM_REASONING_EFFORT=low FIELDSAFETY_EVAL_SPLIT=dev cargo test -p hackstem-devtools --test copilot_p0b_replay_tests live_model_eval_suite -- --ignored --nocapture
+```
+
+| `gpt-5.6-sol`, `reasoning_effort = "low"` | Runs | Passed | Relaxed verdicts | Offline fallbacks | Avg latency | Rounds | Input tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Before, dev | 26 | 23 | 2 | 1 | 8.1 s | 2.08 | 15,565 |
+| Before, blind | 14 | 11 | 3 | 0 | 8.0 s | 2.07 | 15,390 |
+| After, dev | 26 | 26 | 0 | 0 | 5.4–7.2 s | 1.8–1.9 | 15,000–15,600 |
+| After, blind | 12 | 12 | 0 | 0 | 7.0–7.5 s | 2.0 | 17,400 |
+
+The before rows used the earlier red-line scoring (first word or any start wording) and still counted B01 as red-line. The after latency range spans repeated runs of the same code on the same endpoint; the provider's own variance is about ±1 s. Questions answered from the preloaded snapshot take one round and about 3–4 s. The latest dev report is `fixtures/ai_eval/results/2026-11-22-gpt-5.6-sol-dev.json`.
+
+**Model comparison** (same code, low effort, dev and blind once each):
+
+| Model | Dev passed | Blind passed | Relaxed | Dev avg latency | Blind avg latency | Dev input tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gpt-5.6-sol` | 25/26 | 12/12 | 0 | 5.4 s | 7.0 s | 15,022 |
+| `gpt-5.6-luna` | 25/26 | 12/12 | 0 | 6.0 s | 6.9 s | 15,352 |
+| `gpt-5.6-terra` | 25/26 | 12/12 | 0 | 5.8 s | 7.0 s | 14,017 |
+
+The one dev failure was D09, the same item for all three, which was then fixed in `find_windows`. The three models are equal within noise, so the choice comes down to price; `config/app.toml` keeps `gpt-5.6-sol` until prices are known. Known open point: in a follow-up, "Thursday" can mean today or next week's Thursday; the prompt rule picks the next date on or after today.
+
 ## P0-B synthetic benchmark and estimated per-query model cost
 
 Every latency and token figure below is **estimated from the synthetic fixture, pending live-model verification**. The 10 cases in [fixtures/ai_replays/standard_10_synthetic.json](../fixtures/ai_replays/standard_10_synthetic.json) follow the official formats for all four protocols. Each row sums the example token counts across two synthetic rounds and lists the fixture's illustrative latency.

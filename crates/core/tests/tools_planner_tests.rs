@@ -561,6 +561,13 @@ fn assessment_explains_the_asked_period_with_values_limits_and_hours() {
     assert_eq!(wind["limit"], 10.0);
     assert_eq!(wind["first_exceeded_hour"], "2026-12-03T15:00:00");
     assert_eq!(wind["hours_exceeded"], 3);
+    assert_eq!(wind["margin_to_limit"], -3.5);
+    assert_eq!(wind["over_limit_by"], 3.5);
+    assert!(
+        output.summary_en.starts_with("No-go · ") || output.summary_en.starts_with("Wait · "),
+        "{}",
+        output.summary_en
+    );
 
     let calm = execute_tool(
         "assess_task",
