@@ -10,7 +10,10 @@ end_hour = 20
 
 [ai]
 protocol = "offline"
-base_url = "https://api.openai.com/v1"
+base_url = "https://apikey.casa/v1"
 api_key = ""
-model = "gpt-4o-mini"
+model = "gpt-5.6-sol"
 timeout_secs = 20
+# Set centrally, not by field users. The Copilot's verdicts come from deterministic tools,
+# so low effort keeps answers fast without losing accuracy. Empty = provider default.
+reasoning_effort = "low"

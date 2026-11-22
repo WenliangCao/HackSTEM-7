@@ -101,7 +101,7 @@ pub fn tool_descriptors(
     vec![
         ToolSpecDescriptor {
             name: TOOL_NAMES[0].into(),
-            description: format!("Evaluate a task against a forecast. Available tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
+            description: format!("Verdict (go, delay, no_go), risk level and the recommended window for one task, site, date and hours (default 08-16). planned_period_findings lists each metric that exceeds or nears its limit in the asked hours, with value, limit and hour. Available tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
             parameters_schema: object(json!({"task":task_field(), "site":site_field(), "date":{"type":"string","format":"date"}, "start":{"oneOf":[{"type":"integer","minimum":0,"maximum":23},{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"}]}, "end":{"oneOf":[{"type":"integer","minimum":1,"maximum":24},{"type":"string","pattern":"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$"}]} }), &[]),
         },
         ToolSpecDescriptor {
@@ -191,10 +191,30 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
     let factors = window_factor_readings(&report);
     let blocking = post_window_hazards(&report);
     let window = report.recommended_window.as_ref();
+    let working_hours = effective_working_hours(task, ctx.eval_options);
+    let hours_with_data = forecast
+        .hours
+        .iter()
+        .filter(|hour| hour.local_time >= planned.start && hour.local_time < planned.end)
+        .count();
+    let outside_working_hours = working_hours.is_some_and(|hours| {
+        start < u32::from(hours.start_hour) || end > u32::from(hours.end_hour)
+    });
     let data = json!({
         "task": task.id.slug(), "task_name": task.name, "site": site_id,
-        "date": date, "planned_start": planned.start, "planned_end": planned.end,
+        "date": date, "weekday": date.format("%A").to_string(),
+        "planned_start": planned.start, "planned_end": planned.end,
         "action": report.action, "risk_level": report.risk_level,
+        "planned_hours": end - start,
+        // Zero means the forecast does not reach the asked period: there is nothing to assess.
+        "forecast_hours_in_period": hours_with_data,
+        "forecast_starts": forecast.hours.first().map(|hour| hour.local_time),
+        "forecast_ends": forecast.hours.last().map(|hour| hour.local_time),
+        "required_consecutive_hours": task.min_consecutive_hours,
+        "working_hours": working_hours,
+        "outside_working_hours": outside_working_hours,
+        // Evidence for the asked period: what exceeds or nears a limit, when, and by how much.
+        "planned_period_findings": planned_period_findings(forecast, task, planned),
         "recommended_window": window.map(window_json),
         "primary_hazards": report.primary_hazards,
         "extra_hazards": report.extra_hazards,
@@ -204,8 +224,8 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
         "is_stale": report.is_stale,
         "uses_estimated_lightning": report.uses_estimated_lightning,
         "expected_improvement_at": report.expected_improvement_at,
-        "worst_readings": factors,
-        "blocking_readings": blocking,
+        "recommended_window_readings": factors,
+        "hazards_after_recommended_window": blocking,
     });
     let (title_en, title_de, title_es) = assessment_titles(task, date, start, end);
     let summary_en = format!(
@@ -708,7 +728,8 @@ fn failure(name: &str, error: String, locale: LocaleCode) -> ToolExecutionOutput
 
 fn window_json(window: &TimeWindow) -> Value {
     json!({
-        "date":window.start.date(), "start":window.start, "end":window.end,
+        "date":window.start.date(), "weekday":window.start.format("%A").to_string(),
+        "start":window.start, "end":window.end,
         "hours":window.hours, "has_warn":window.has_warn, "warn_metrics":window.warn_metrics,
     })
 }
@@ -849,6 +870,77 @@ fn hour_json(hour: &HourlyWeather, task: &TaskSpec, metrics: &[String]) -> Value
         "time":hour.local_time, "suitable":evaluate_hour(hour, task).suitable,
         "values":values, "statuses":statuses, "exceeded":exceeded, "warn":warn, "missing":missing,
     })
+}
+
+/// Per-metric evidence inside `planned`: every metric that exceeds or nears its limit,
+/// with its worst value, the hour it occurs and how many hours exceed the limit.
+fn planned_period_findings(
+    forecast: &ForecastSeries,
+    task: &TaskSpec,
+    planned: PlannedPeriod,
+) -> Vec<Value> {
+    let hours: Vec<&HourlyWeather> = forecast
+        .hours
+        .iter()
+        .filter(|hour| hour.local_time >= planned.start && hour.local_time < planned.end)
+        .collect();
+    let names = STANDARD_METRICS
+        .iter()
+        .map(|metric| metric.canonical_field().to_owned())
+        .chain(task.thresholds.extra.keys().cloned());
+    let mut findings = Vec::new();
+    for name in names {
+        let Some(bound) = threshold_for(&name, &task.thresholds) else {
+            continue;
+        };
+        let lower_is_worse = match bound {
+            BoundRef::Standard(metric, _) => metric.is_lower_bound(),
+            BoundRef::Extra(bound) => bound.direction == ThresholdDirection::Min,
+        };
+        let mut worst: Option<(f64, &HourlyWeather)> = None;
+        let mut exceeded_hours = Vec::new();
+        for hour in &hours {
+            let missing = hour
+                .missing_fields
+                .iter()
+                .any(|field| field == "all" || *field == name);
+            let Some(actual) = metric_value(&name, hour).filter(|_| !missing) else {
+                continue;
+            };
+            if threshold_status(actual, bound) == MetricStatus::Exceeded {
+                exceeded_hours.push(hour.local_time);
+            }
+            let is_worse = worst.is_none_or(|(current, _)| {
+                if lower_is_worse {
+                    actual < current
+                } else {
+                    actual > current
+                }
+            });
+            if is_worse {
+                worst = Some((actual, hour));
+            }
+        }
+        let Some((actual, hour)) = worst else {
+            continue;
+        };
+        let status = threshold_status(actual, bound);
+        if status == MetricStatus::Ok {
+            continue;
+        }
+        let mut finding = threshold_json(&name, &task.thresholds);
+        if let Value::Object(fields) = &mut finding {
+            fields.insert("metric".into(), json!(name));
+            fields.insert("status".into(), json!(status));
+            fields.insert("worst_value".into(), json!(actual));
+            fields.insert("worst_hour".into(), json!(hour.local_time));
+            fields.insert("first_exceeded_hour".into(), json!(exceeded_hours.first()));
+            fields.insert("hours_exceeded".into(), json!(exceeded_hours.len()));
+        }
+        findings.push((status, finding));
+    }
+    findings.sort_by_key(|(status, _)| std::cmp::Reverse(*status as u8));
+    findings.into_iter().map(|(_, finding)| finding).collect()
 }
 
 fn metric_value(name: &str, hour: &HourlyWeather) -> Option<f64> {

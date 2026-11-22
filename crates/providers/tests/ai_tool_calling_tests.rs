@@ -18,6 +18,7 @@ fn config(kind: AiProtocolKind) -> AiConfig {
         api_key: "fixture-key".to_owned(),
         model: "fixture-model".to_owned(),
         timeout_secs: 15,
+        reasoning_effort: String::new(),
     }
 }
 

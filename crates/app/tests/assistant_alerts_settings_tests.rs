@@ -168,6 +168,8 @@ fn ai_config() -> AiConfig {
         api_key: "test-key".to_owned(),
         model: "test-model".to_owned(),
         timeout_secs: 20,
+        // Central setting from config/app.toml; the device keeps it on save.
+        reasoning_effort: "low".to_owned(),
     }
 }
 

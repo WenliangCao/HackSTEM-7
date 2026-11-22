@@ -32,6 +32,10 @@ pub struct AiConfig {
     pub api_key: String,
     pub model: String,
     pub timeout_secs: u64,
+    /// OpenAI-style `reasoning_effort` (for example "low"). Empty: not sent. Set centrally in
+    /// `config/app.toml`, not by field users. Anthropic and Gemini ignore it.
+    #[serde(default)]
+    pub reasoning_effort: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

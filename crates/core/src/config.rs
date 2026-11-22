@@ -26,6 +26,9 @@ pub struct AiDefaultConfig {
     pub api_key: String,
     pub model: String,
     pub timeout_secs: u64,
+    /// Sent to providers that support it (OpenAI-style APIs); empty means the provider default.
+    #[serde(default)]
+    pub reasoning_effort: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

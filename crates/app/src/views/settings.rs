@@ -353,6 +353,9 @@ fn AiConfiguration() -> impl IntoElement {
                         api_key: api_key.get_untracked().trim().to_owned(),
                         model: model.get_untracked().trim().to_owned(),
                         timeout_secs: store.ai_config.with_untracked(|config| config.timeout_secs),
+                        reasoning_effort: store
+                            .ai_config
+                            .with_untracked(|config| config.reasoning_effort.clone()),
                     });
                     saved.set(true);
                 },

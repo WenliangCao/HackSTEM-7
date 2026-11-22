@@ -1,7 +1,7 @@
 use hackstem_core::agent::{
     AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotToolCall,
     CopilotToolRecord, CopilotTurnDriver, MAX_CONVERSATION_TURNS, MAX_TOOL_ROUNDS,
-    format_offline_reply_from_tools, validate_grounding,
+    format_offline_reply_from_tools, validate_grounding, validate_grounding_with_question,
 };
 use hackstem_core::model::{Action, LocaleCode};
 use hackstem_core::tool_types::{ToolExecutionOutput, ToolSpecDescriptor};
@@ -278,4 +278,17 @@ fn successful_answer_verdict_comes_from_tool_record_only() {
     assert!(
         matches!(result, AgentStep::Finished(reply) if !reply.fell_back_offline && reply.verdict == Some(Action::Go) && reply.source_label == "Model X")
     );
+}
+
+#[test]
+fn validator_lets_answers_repeat_numbers_from_the_question_only() {
+    let tools = vec![record(Some(Action::Go))];
+    let question = "What does 47% lightning probability mean?";
+    let answer = "A 47% lightning probability is a forecast chance, not a duration.";
+    assert!(validate_grounding(answer, &tools).is_err());
+    assert_eq!(
+        validate_grounding_with_question(answer, &tools, question),
+        Ok(())
+    );
+    assert!(validate_grounding_with_question("Gusts reach 19.4 m/s.", &tools, question).is_err());
 }

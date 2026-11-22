@@ -30,6 +30,7 @@ fn config(kind: AiProtocolKind) -> AiConfig {
         api_key: "fixture-token".to_owned(),
         model: "configured-model".to_owned(),
         timeout_secs: 20,
+        reasoning_effort: String::new(),
     }
 }
 

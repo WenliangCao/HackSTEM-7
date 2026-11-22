@@ -69,6 +69,19 @@ The relay makes one upstream forecast request per wind farm each hour, writes a 
 
 The upstream workload is O(sites), independent of user count. At 500 sites the schedule creates 12,000 hourly fetches/day whether there are 5,000 or 50,000 technicians. User refresh volume affects relay/cache reads, not the MyWeather&Energy poll count.
 
+## P0-B live measurement (2026-11-22)
+
+Measured with a real model, `gpt-5.6-sol` through an OpenAI-compatible endpoint, `reasoning_effort = "low"`, on the 10 standard questions (two full runs, both 10/10 passing tools, grounding and fallback checks). The redacted recording is [fixtures/ai_replays/standard_10_recorded.json](../fixtures/ai_replays/standard_10_recorded.json).
+
+| Measure | Per question (average of 10) |
+| --- | --- |
+| Latency, end to end | 6.3–6.6 s (max 9.6 s when the model makes a second tool round) |
+| Model rounds | 2, sometimes 3 |
+| Input tokens | ≈ 15,300, of which ≈ 6,100–11,800 served from the provider's prompt cache |
+| Output tokens | ≈ 130–150 |
+
+Cost per 1,000 questions = (15,300 × input rate + 140 × output rate) × 1,000 / 1,000,000, less the provider's cached-input discount. The price of `gpt-5.6-sol` on the chosen endpoint is still to be filled in; the synthetic estimates below remain the placeholder until then.
+
 ## P0-B synthetic benchmark and estimated per-query model cost
 
 Every latency and token figure below is **estimated from the synthetic fixture, pending live-model verification**. The 10 cases in [fixtures/ai_replays/standard_10_synthetic.json](../fixtures/ai_replays/standard_10_synthetic.json) follow the official formats for all four protocols. Each row sums the example token counts across two synthetic rounds and lists the fixture's illustrative latency.

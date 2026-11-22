@@ -528,3 +528,73 @@ fn malformed_required_arguments_are_reported_without_panicking() {
     let bad_date = execute_tool("find_windows", &json!({"date":"not-a-date"}), &ctx);
     assert!(!bad_date.ok);
 }
+
+#[test]
+fn assessment_explains_the_asked_period_with_values_limits_and_hours() {
+    let tasks = task_config();
+    let mut forecast = forecast(site("hardegsen", "Hardegsen"), 1, 6);
+    set_wind(&mut forecast, 15, 18, 13.5);
+    let sites = vec![forecast.site.clone()];
+    let forecasts = BTreeMap::from([("hardegsen".into(), forecast)]);
+    let ctx = test_context(
+        &sites,
+        &forecasts,
+        &tasks,
+        Role::SiteManager,
+        LocaleCode::En,
+    );
+
+    let output = execute_tool(
+        "assess_task",
+        &json!({"task":"custom_welding", "start":15, "end":18}),
+        &ctx,
+    );
+    assert!(output.ok);
+    assert_eq!(output.data["forecast_hours_in_period"], 3);
+    let findings = output.data["planned_period_findings"].as_array().unwrap();
+    let wind = findings
+        .iter()
+        .find(|finding| finding["metric"] == "wind_speed_ms")
+        .expect("wind finding in the asked period");
+    assert_eq!(wind["status"], "exceeded");
+    assert_eq!(wind["worst_value"], 13.5);
+    assert_eq!(wind["limit"], 10.0);
+    assert_eq!(wind["first_exceeded_hour"], "2026-12-03T15:00:00");
+    assert_eq!(wind["hours_exceeded"], 3);
+
+    let calm = execute_tool(
+        "assess_task",
+        &json!({"task":"custom_welding", "start":8, "end":12}),
+        &ctx,
+    );
+    assert!(
+        calm.data["planned_period_findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn assessment_reports_when_the_forecast_does_not_reach_the_date() {
+    let tasks = task_config();
+    let forecast = forecast(site("hardegsen", "Hardegsen"), 2, 6);
+    let sites = vec![forecast.site.clone()];
+    let forecasts = BTreeMap::from([("hardegsen".into(), forecast)]);
+    let ctx = test_context(
+        &sites,
+        &forecasts,
+        &tasks,
+        Role::SiteManager,
+        LocaleCode::En,
+    );
+
+    let output = execute_tool(
+        "assess_task",
+        &json!({"task":"custom_welding", "date":"2026-12-10"}),
+        &ctx,
+    );
+    assert!(output.ok);
+    assert_eq!(output.data["forecast_hours_in_period"], 0);
+    assert_eq!(output.data["forecast_ends"], "2026-12-04T19:00:00");
+}

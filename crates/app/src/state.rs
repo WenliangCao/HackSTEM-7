@@ -248,6 +248,13 @@ pub fn app_store() -> AppStore {
     use_context::<AppStore>().expect("App root must provide AppStore")
 }
 
+/// Settings the operator sets centrally in `config/app.toml`; a config saved on the device
+/// never overrides them.
+fn with_central_ai_settings(mut config: AiConfig, app_config: &AppConfig) -> AiConfig {
+    config.reasoning_effort = app_config.ai.reasoning_effort.clone();
+    config
+}
+
 fn default_ai_config(app_config: &AppConfig) -> AiConfig {
     AiConfig {
         protocol: match app_config.ai.protocol.as_str() {
@@ -261,6 +268,7 @@ fn default_ai_config(app_config: &AppConfig) -> AiConfig {
         api_key: app_config.ai.api_key.clone(),
         model: app_config.ai.model.clone(),
         timeout_secs: app_config.ai.timeout_secs,
+        reasoning_effort: app_config.ai.reasoning_effort.clone(),
     }
 }
 
@@ -308,7 +316,9 @@ impl AppStore {
             .map(|raw| WeatherProviderKind::parse(&raw))
             .unwrap_or_else(|| WeatherProviderKind::parse(&app_config.default_weather_provider));
 
-        let initial_ai = store::load_ai_config().unwrap_or_else(|| default_ai_config(&app_config));
+        let initial_ai = store::load_ai_config()
+            .map(|saved| with_central_ai_settings(saved, &app_config))
+            .unwrap_or_else(|| default_ai_config(&app_config));
 
         let (initial_forecast, initial_source) = match store::load_forecast(&initial_site.id) {
             Some(cached) => {
@@ -718,8 +728,11 @@ impl AppStore {
     }
 
     pub(crate) fn configured_ai(&self) -> AiConfig {
-        store::load_ai_config()
-            .unwrap_or_else(|| self.app_config.with(|app| default_ai_config(app)))
+        self.app_config.with(|app| {
+            store::load_ai_config()
+                .map(|saved| with_central_ai_settings(saved, app))
+                .unwrap_or_else(|| default_ai_config(app))
+        })
     }
 
     pub fn set_session_ai_config(&self, config: AiConfig) {

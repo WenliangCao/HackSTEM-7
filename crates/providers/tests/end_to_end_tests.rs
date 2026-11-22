@@ -463,6 +463,7 @@ fn assert_what_if_pipeline(protocol: &dyn AiProtocol) {
         api_key: "integration-test-key".into(),
         model: "integration-test-model".into(),
         timeout_secs: 20,
+        reasoning_effort: String::new(),
     };
 
     for (question, kind, second_task) in [

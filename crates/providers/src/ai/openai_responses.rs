@@ -42,6 +42,7 @@ impl AiProtocol for OpenAiResponsesProtocol {
             "input": prompt.user,
             "max_output_tokens": prompt.max_tokens
         });
+        add_reasoning_effort(&mut body, config);
         if prompt.expect_json {
             body["text"] = json!({"format": {"type": "json_object"}});
         }
@@ -139,6 +140,7 @@ impl AiProtocol for OpenAiResponsesProtocol {
             "max_output_tokens": turn.max_tokens,
             "input": input
         });
+        add_reasoning_effort(&mut body, config);
         if !turn.tools.is_empty() {
             body["tools"] = Value::Array(
                 turn.tools
@@ -257,4 +259,11 @@ fn required_string(value: &Value, field: &str) -> Result<String, ProviderError> 
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)
         .ok_or_else(|| ProviderError::Parse(format!("missing or empty {field}")))
+}
+
+fn add_reasoning_effort(body: &mut Value, config: &AiConfig) {
+    let effort = config.reasoning_effort.trim();
+    if !effort.is_empty() {
+        body["reasoning"] = json!({"effort": effort});
+    }
 }
