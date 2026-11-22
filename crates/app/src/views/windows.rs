@@ -11,7 +11,7 @@ use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
 
 use super::top_bar::tab_page_content;
-use crate::state::{AppStore, app_store};
+use crate::state::{AppStore, app_store, effective_now_ms};
 use crate::ui::controls::{
     empty_state, grouped_card, hour_disclosure_section, list_divider, section_title,
     segmented_container, segmented_option, single_choice_chip, single_choice_group, status_badge,
@@ -209,29 +209,9 @@ impl InspectorEntry {
 fn hourly_outlook(store: AppStore) -> impl IntoElement {
     let hours = computed(move || {
         let task = store.task_spec(&store.task_id.get());
-        store.forecast.with(|forecast| {
-            let mut upcoming = forecast
-                .hours
-                .iter()
-                .skip_while(|hour| hour.epoch_ms < forecast.fetched_at_epoch_ms);
-            let Some(now) = upcoming.next() else {
-                return Vec::new();
-            };
-            let end = now
-                .epoch_ms
-                .saturating_add(Duration::hours(24).num_milliseconds());
-            std::iter::once(now)
-                .chain(upcoming)
-                .take_while(|hour| hour.epoch_ms < end)
-                .take(24)
-                .enumerate()
-                .map(|(index, hour)| ForecastHour {
-                    evaluation: evaluator::evaluate_hour(hour, &task),
-                    wind_speed_ms: hour.wind_speed_ms,
-                    is_now: index == 0,
-                })
-                .collect::<Vec<_>>()
-        })
+        store
+            .forecast
+            .with(|forecast| hourly_outlook_at(forecast, &task, effective_now_ms(forecast)))
     });
 
     view()
@@ -251,6 +231,30 @@ fn hourly_outlook(store: AppStore) -> impl IntoElement {
                     move || empty_state(move || no_data(store.locale.get())),
                 )),
         )
+}
+
+fn hourly_outlook_at(forecast: &ForecastSeries, task: &TaskSpec, now_ms: i64) -> Vec<ForecastHour> {
+    let mut upcoming = forecast
+        .hours
+        .iter()
+        .skip_while(|hour| hour.epoch_ms < now_ms);
+    let Some(now) = upcoming.next() else {
+        return Vec::new();
+    };
+    let end = now
+        .epoch_ms
+        .saturating_add(Duration::hours(24).num_milliseconds());
+    std::iter::once(now)
+        .chain(upcoming)
+        .take_while(|hour| hour.epoch_ms < end)
+        .take(24)
+        .enumerate()
+        .map(|(index, hour)| ForecastHour {
+            evaluation: evaluator::evaluate_hour(hour, task),
+            wind_speed_ms: hour.wind_speed_ms,
+            is_now: index == 0,
+        })
+        .collect()
 }
 
 fn hour_row(
@@ -641,7 +645,28 @@ fn day_schedules(
     required: usize,
     working_hours: Option<WorkingHours>,
 ) -> Vec<DaySchedule> {
-    let Some(first) = forecast.hours.first() else {
+    day_schedules_at(
+        forecast,
+        task,
+        required,
+        working_hours,
+        effective_now_ms(forecast),
+    )
+}
+
+fn day_schedules_at(
+    forecast: &ForecastSeries,
+    task: &TaskSpec,
+    required: usize,
+    working_hours: Option<WorkingHours>,
+    now_ms: i64,
+) -> Vec<DaySchedule> {
+    let Some(first) = forecast
+        .hours
+        .iter()
+        .find(|hour| hour.epoch_ms >= now_ms)
+        .or_else(|| forecast.hours.last())
+    else {
         return Vec::new();
     };
     let first_date = first.local_time.date();
@@ -654,16 +679,21 @@ fn day_schedules(
                 .filter(|hour| hour.local_time.date() == date)
                 .map(|hour| evaluator::evaluate_hour(hour, task))
                 .collect::<Vec<_>>();
-            let upcoming =
-                hours.partition_point(|hour| hour.epoch_ms < forecast.fetched_at_epoch_ms);
-            let best = evaluator::find_windows_within(&hours[upcoming..], required, working_hours)
+            let upcoming_start = hours.partition_point(|hour| hour.epoch_ms < now_ms);
+            let upcoming = &hours[upcoming_start..];
+            let block_hours = if forecast.source == "fixture" {
+                &hours
+            } else {
+                upcoming
+            };
+            let best = evaluator::find_windows_within(upcoming, required, working_hours)
                 .into_iter()
                 .max_by_key(|window| (window.hours, !window.has_warn, Reverse(window.start)));
             DaySchedule {
                 date,
                 offset,
                 best,
-                blocks: std::array::from_fn(|block| block_status(&hours, block as u32)),
+                blocks: std::array::from_fn(|block| block_status(block_hours, block as u32)),
             }
         })
         .collect()
@@ -1270,9 +1300,13 @@ mod tests {
             app.screen()
                 .matches("id:best-window-tomorrow >> text:06:00–20:00")?
         );
-        assert!(app.screen().matches(
-            "label:Thu 03 · 08–14 · 00–06 No data · 06–12 Caution · 12–18 No-go · 18–24 Caution"
-        )?);
+        assert!(
+            app.screen().matches(
+                "label:Thu 03 · 08–14 · 00–06 No data · 06–12 Caution · 12–18 No-go · 18–24 Caution"
+            )?,
+            "{}",
+            app.screen().texts().join(" | ")
+        );
         assert!(
             app.screen()
                 .matches("label:Fri 04 · 06–20 · 00–06 Caution · 06–12 Go · 12–18 Go · 18–24 Go")?
@@ -1320,5 +1354,101 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn fixture_forecast() -> ForecastSeries {
+        use hackstem_providers::weather::fixture::FixtureProvider;
+        use hackstem_providers::{WeatherFetchSpec, WeatherProvider};
+
+        let site = hackstem_core::config::load_embedded_sites_config()
+            .expect("embedded sites")
+            .sites
+            .into_iter()
+            .find(|site| site.id == "hardegsen")
+            .expect("Hardegsen site");
+        FixtureProvider
+            .parse_responses(
+                &WeatherFetchSpec {
+                    site,
+                    from_epoch_ms: 0,
+                    to_epoch_ms: 0,
+                    forecast_days: 2,
+                },
+                &[],
+                0,
+            )
+            .expect("embedded forecast")
+    }
+
+    #[test]
+    fn cached_hourly_outlook_skips_past_hours_and_marks_current_hour() {
+        let forecast = fixture_forecast();
+        let first_day = forecast.hours[0].local_time.date();
+        let current = forecast
+            .hours
+            .iter()
+            .find(|hour| hour.local_time.date() > first_day && hour.local_time.hour() == 10)
+            .expect("second-day 10:00 hour");
+        let mut cached = forecast.clone();
+        cached.source = "open_meteo".into();
+        let task = hackstem_core::config::load_embedded_tasks_config()
+            .expect("embedded tasks")
+            .find(&TaskId::BladeDelaminationRepair)
+            .expect("blade repair task")
+            .clone();
+
+        let rows = hourly_outlook_at(&cached, &task, current.epoch_ms);
+        assert_eq!(
+            rows.first().map(|row| row.evaluation.epoch_ms),
+            Some(current.epoch_ms)
+        );
+        assert!(rows.first().is_some_and(|row| row.is_now));
+        assert!(
+            rows.iter()
+                .all(|row| row.evaluation.epoch_ms >= current.epoch_ms)
+        );
+        let fixture_rows = hourly_outlook_at(&forecast, &task, effective_now_ms(&forecast));
+        let fetched_hour = forecast
+            .hours
+            .iter()
+            .find(|hour| hour.epoch_ms >= forecast.fetched_at_epoch_ms)
+            .expect("fixture fetch hour");
+        assert_eq!(
+            fixture_rows.first().map(|row| row.evaluation.epoch_ms),
+            Some(fetched_hour.epoch_ms)
+        );
+        assert!(
+            hourly_outlook_at(&cached, &task, forecast.hours.last().unwrap().epoch_ms + 1)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cached_day_schedules_start_today_and_skip_past_hours() {
+        let forecast = fixture_forecast();
+        let first_day = forecast.hours[0].local_time.date();
+        let current = forecast
+            .hours
+            .iter()
+            .find(|hour| hour.local_time.date() > first_day && hour.local_time.hour() == 10)
+            .expect("second-day 10:00 hour");
+        let mut cached = forecast.clone();
+        cached.source = "open_meteo".into();
+        let task = hackstem_core::config::load_embedded_tasks_config()
+            .expect("embedded tasks")
+            .find(&TaskId::BladeDelaminationRepair)
+            .expect("blade repair task")
+            .clone();
+
+        let days = day_schedules_at(&cached, &task, 1, None, current.epoch_ms);
+        assert_eq!(days[0].date, current.local_time.date());
+        assert!(
+            days[0]
+                .best
+                .as_ref()
+                .is_none_or(|window| window.start >= current.local_time)
+        );
+        let fixture_days = day_schedules(&forecast, &task, 1, None);
+        assert_eq!(fixture_days[0].date, first_day);
     }
 }

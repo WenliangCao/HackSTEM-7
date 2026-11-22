@@ -380,7 +380,7 @@ impl AppStore {
             .unwrap_or(0);
 
         let planned = compute_planned_period(&initial_forecast, 0, 8, 8);
-        let now_ms = reference_now_ms(&initial_forecast);
+        let now_ms = effective_now_ms(&initial_forecast);
         let eval_opts = EvalOptions {
             now_epoch_ms: now_ms,
             stale_after_hours: app_config.stale_after_hours,
@@ -617,7 +617,7 @@ impl AppStore {
                 chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid fallback date")
             });
         let eval_opts = EvalOptions {
-            now_epoch_ms: reference_now_ms(&forecast),
+            now_epoch_ms: effective_now_ms(&forecast),
             stale_after_hours: self.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: self.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(self.app_config.with(|c| c.working_hours)),
@@ -837,7 +837,7 @@ impl AppStore {
         let buffer_hours = self.app_config.with(|c| c.post_window_buffer_hours);
         let default_working_hours = Some(self.app_config.with(|c| c.working_hours));
 
-        let now_ms = reference_now_ms(&forecast);
+        let now_ms = effective_now_ms(&forecast);
         let planned = compute_planned_period(&forecast, day_offset, start_hour, duration);
         let spec = self.task_spec(&task);
         let eval_opts = EvalOptions {
@@ -1063,10 +1063,16 @@ impl AppStore {
                     store.apply_forecast(series, source, true);
                     let report = store.report.get_untracked();
                     if report.action != Action::Go || report.risk_level != RiskLevel::Low {
+                        let task_name = store.task_spec(&report.task).name;
+                        let (title, body) = format_safety_notification(
+                            &report,
+                            store.locale.get_untracked(),
+                            &task_name,
+                        );
                         let _ = show_notification(Notification::new(
                             format!("forecast:{}:{}", report.site.id, report.task.slug()),
-                            format!("{} — {:?}", report.task.short_label(), report.action),
-                            store.sms_preview.get_untracked().to_string(),
+                            title,
+                            body,
                         ))
                         .await;
                     }
@@ -1313,7 +1319,7 @@ impl AppStore {
         let current_task = store.task_id.get_untracked();
         let current_task_spec = store.task_spec(&current_task);
         let eval_opts = EvalOptions {
-            now_epoch_ms: reference_now_ms(&forecast),
+            now_epoch_ms: effective_now_ms(&forecast),
             stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
@@ -1583,7 +1589,7 @@ impl AppStore {
             store.planned_duration_hours.get_untracked(),
         );
         let eval_opts = EvalOptions {
-            now_epoch_ms: reference_now_ms(&forecast),
+            now_epoch_ms: effective_now_ms(&forecast),
             stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
@@ -1753,12 +1759,14 @@ impl AppStore {
     pub fn send_test_notification(&self) {
         let store = *self;
         let report = store.report.get_untracked();
-        let body = store.sms_preview.get_untracked().to_string();
+        let task_name = store.task_spec(&report.task).name;
+        let (title, body) =
+            format_safety_notification(&report, store.locale.get_untracked(), &task_name);
         store.spawn_kept(async move {
             let perm = request_notification_permission().await;
             let shown = show_notification(Notification::new(
                 format!("manual:{}", report.task.slug()),
-                format!("{} — {:?}", report.task.short_label(), report.action),
+                title,
                 body,
             ))
             .await;
@@ -2036,7 +2044,7 @@ fn load_fixture_forecast(site: &Site) -> ForecastSeries {
         .expect("embedded Hardegsen fixture is valid")
 }
 
-fn reference_now_ms(forecast: &ForecastSeries) -> i64 {
+pub(crate) fn effective_now_ms(forecast: &ForecastSeries) -> i64 {
     if forecast.source == "fixture" {
         forecast.fetched_at_epoch_ms
     } else {
@@ -2055,9 +2063,27 @@ fn compute_planned_period(
     start_hour: u32,
     duration_hours: u32,
 ) -> PlannedPeriod {
+    compute_planned_period_at(
+        forecast,
+        effective_now_ms(forecast),
+        day_offset,
+        start_hour,
+        duration_hours,
+    )
+}
+
+fn compute_planned_period_at(
+    forecast: &ForecastSeries,
+    now_ms: i64,
+    day_offset: i64,
+    start_hour: u32,
+    duration_hours: u32,
+) -> PlannedPeriod {
     let base_date = forecast
         .hours
-        .first()
+        .iter()
+        .find(|hour| hour.epoch_ms >= now_ms)
+        .or_else(|| forecast.hours.last())
         .map(|h| h.local_time.date())
         .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
     let target_date = base_date + Duration::days(day_offset);
@@ -2067,6 +2093,51 @@ fn compute_planned_period(
     );
     let end = start + Duration::hours(i64::from(duration_hours.max(1)));
     PlannedPeriod { start, end }
+}
+
+pub(crate) fn format_safety_notification(
+    report: &AssessmentReport,
+    locale: LocaleCode,
+    configured_task_name: &str,
+) -> (String, String) {
+    let advice = offline_advisor::explain_assessment(report, locale);
+    let (localized_task, what_details) = advice
+        .what
+        .split_once(" — ")
+        .map_or((report.task.short_label(), None), |(task, details)| {
+            (task, Some(details))
+        });
+    let task = match &report.task {
+        TaskId::Custom(_) if !configured_task_name.trim().is_empty() => {
+            configured_task_name.trim().to_owned()
+        }
+        TaskId::Custom(slug) => slug.replace('_', " "),
+        _ => localized_task.to_owned(),
+    };
+    let what = what_details.map_or_else(|| task.clone(), |details| format!("{task} — {details}"));
+    let action = match (locale, report.action) {
+        (LocaleCode::En, Action::Go) => "Go",
+        (LocaleCode::De, Action::Go) => "Freigabe",
+        (LocaleCode::Es, Action::Go) => "Adelante",
+        (LocaleCode::En, Action::Delay) => "Wait",
+        (LocaleCode::De, Action::Delay) => "Warten",
+        (LocaleCode::Es, Action::Delay) => "Esperar",
+        (LocaleCode::En, Action::NoGo) => "No-go",
+        (LocaleCode::De, Action::NoGo) => "Stopp",
+        (LocaleCode::Es, Action::NoGo) => "Detener",
+    };
+    let body = [
+        what,
+        advice.why,
+        advice.who,
+        advice.action_text,
+        advice.when_improves.unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    (format!("{task} — {action}"), body)
 }
 
 fn to_provider_message(message: &CopilotMessage) -> ProviderAgentMessage {
@@ -2267,5 +2338,123 @@ mod forecast_fetch_error_tests {
             ),
             ForecastFetchError::NetworkOffline
         );
+    }
+}
+
+#[cfg(test)]
+mod w2_regression_tests {
+    use super::*;
+    use chrono::Timelike;
+
+    fn fixture_forecast() -> ForecastSeries {
+        let site = config::load_embedded_sites_config()
+            .expect("embedded sites")
+            .sites
+            .into_iter()
+            .find(|site| site.id == "hardegsen")
+            .expect("Hardegsen site");
+        let spec = WeatherFetchSpec {
+            site,
+            from_epoch_ms: 0,
+            to_epoch_ms: 0,
+            forecast_days: 2,
+        };
+        FixtureProvider
+            .parse_responses(&spec, &[], 0)
+            .expect("embedded forecast")
+    }
+
+    fn delay_report() -> AssessmentReport {
+        let forecast = fixture_forecast();
+        let task_id = TaskId::SiteAccess;
+        let tasks = config::load_embedded_tasks_config().expect("embedded tasks");
+        let task = tasks.find(&task_id).expect("site access task");
+        let date = forecast.hours[0].local_time.date();
+        let planned = PlannedPeriod {
+            start: date.and_hms_opt(8, 0, 0).expect("valid start"),
+            end: date.and_hms_opt(16, 0, 0).expect("valid end"),
+        };
+        let mut report = evaluator::evaluate(
+            &forecast,
+            Role::SiteManager,
+            task,
+            planned,
+            EvalOptions::new(forecast.fetched_at_epoch_ms),
+        );
+        report.action = Action::Delay;
+        report.risk_level = RiskLevel::Caution;
+        report
+    }
+
+    #[test]
+    fn safety_notification_localizes_task_action_and_summary_in_german_and_spanish() {
+        let report = delay_report();
+        let (title, body) = format_safety_notification(&report, LocaleCode::De, "");
+        assert_eq!(title, "Standortzugang — Warten");
+        assert!(body.contains("Standortzugang"));
+        assert!(body.contains("Beginn auf das empfohlene Zeitfenster verschieben"));
+        assert!(!title.contains("Delay"));
+        assert!(!title.contains("NoGo"));
+        assert!(!body.contains("Delay"));
+        assert!(!body.contains("NoGo"));
+        assert!(!body.contains("[SAFE-ALERT]"));
+        assert!(!body.split_whitespace().any(|word| word == "12-03"));
+
+        let (title, body) = format_safety_notification(&report, LocaleCode::Es, "");
+        assert_eq!(title, "Acceso al emplazamiento — Esperar");
+        assert!(body.contains("Acceso al emplazamiento"));
+        assert!(body.contains("Aplace el inicio hasta la ventana recomendada"));
+        assert!(!title.contains("Delay"));
+        assert!(!title.contains("NoGo"));
+        assert!(!body.contains("Delay"));
+        assert!(!body.contains("NoGo"));
+        assert!(!body.contains("[SAFE-ALERT]"));
+        assert!(!body.split_whitespace().any(|word| word == "12-03"));
+    }
+
+    #[test]
+    fn safety_notification_uses_custom_task_spec_name() {
+        let mut task = config::load_embedded_tasks_config()
+            .expect("embedded tasks")
+            .find(&TaskId::SiteAccess)
+            .expect("site access task")
+            .clone();
+        task.id = TaskId::Custom("custom_electrical_inspection".into());
+        task.name = "Electrical inspection".into();
+
+        let mut report = delay_report();
+        report.task = task.id.clone();
+        let (title, body) = format_safety_notification(&report, LocaleCode::En, &task.name);
+
+        assert!(title.contains(&task.name), "{title}");
+        assert!(!title.contains("custom electrical inspection"), "{title}");
+        assert!(body.contains(&task.name), "{body}");
+        assert!(!body.contains("custom electrical inspection"), "{body}");
+
+        let (fallback_title, fallback_body) =
+            format_safety_notification(&report, LocaleCode::En, "");
+        assert!(fallback_title.contains("custom electrical inspection"));
+        assert!(fallback_body.contains("custom electrical inspection"));
+    }
+
+    #[test]
+    fn planned_period_uses_upcoming_local_day_but_keeps_fixture_day() {
+        let mut forecast = fixture_forecast();
+        let first_day = forecast.hours[0].local_time.date();
+        let today = forecast
+            .hours
+            .iter()
+            .find(|hour| hour.local_time.date() > first_day && hour.local_time.hour() == 10)
+            .expect("second-day 10:00 hour");
+        forecast.source = "open_meteo".into();
+
+        let planned = compute_planned_period_at(&forecast, today.epoch_ms, 0, 8, 8);
+        assert_eq!(planned.start.date(), today.local_time.date());
+        assert_ne!(planned.start.date(), first_day);
+
+        forecast.source = "fixture".into();
+        let fixture_planned =
+            compute_planned_period_at(&forecast, effective_now_ms(&forecast), 0, 8, 8);
+        assert_eq!(fixture_planned.start.date(), first_day);
     }
 }

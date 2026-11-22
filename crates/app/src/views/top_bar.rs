@@ -1,3 +1,4 @@
+use hackstem_core::CacheStatus;
 use hackstem_core::Site;
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
@@ -200,13 +201,11 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
                 if store.forecast_source.get() == ForecastSource::Fixture {
                     return t!("header_offline_demo");
                 }
-                let hours = store
-                    .cache_status
-                    .with(|cache| cache.remaining_horizon_hours);
-                if hours > 0 {
-                    t!("offline_banner_valid", hours = hours.to_string())
-                } else {
-                    t!("offline_banner_expired")
+                match offline_banner_copy(store.cache_status.get()) {
+                    OfflineBannerCopy::Valid(hours) => {
+                        t!("offline_banner_valid", hours = hours.to_string())
+                    }
+                    OfflineBannerCopy::Expired => t!("offline_banner_expired"),
                 }
             })
             .flex_1()
@@ -215,6 +214,20 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
             .text_color(|| theme().foreground)
             .tabular_nums(),
         )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfflineBannerCopy {
+    Valid(usize),
+    Expired,
+}
+
+fn offline_banner_copy(cache: CacheStatus) -> OfflineBannerCopy {
+    if !cache.is_stale && cache.remaining_horizon_hours > 0 {
+        OfflineBannerCopy::Valid(cache.remaining_horizon_hours)
+    } else {
+        OfflineBannerCopy::Expired
+    }
 }
 
 pub fn site_picker_sheet() -> impl IntoElement {
@@ -425,4 +438,26 @@ fn coordinate_field(
             .test_id(id)
             .label(move || t!(key)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_cache_with_remaining_hours_uses_expired_banner_copy() {
+        let status = CacheStatus {
+            fetched_at_epoch_ms: 0,
+            age_hours: 9.0,
+            is_stale: true,
+            remaining_horizon_hours: 12,
+        };
+        assert_eq!(offline_banner_copy(status), OfflineBannerCopy::Expired);
+
+        let valid = CacheStatus {
+            is_stale: false,
+            ..status
+        };
+        assert_eq!(offline_banner_copy(valid), OfflineBannerCopy::Valid(12));
+    }
 }
