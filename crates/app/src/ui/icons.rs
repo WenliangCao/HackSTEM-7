@@ -2,6 +2,7 @@
 //! for Android/desktop navigation bar). Rendered natively via `resvg` on every platform
 //! using `currentColor` so every icon tracks theme tokens reactively in light and dark mode.
 
+use nsh_base::theme;
 use nsh_core::{element::ImageSrc, prelude::*};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +31,7 @@ pub enum Icon {
     Snowflake,
     CircleCheck,
     Sparkles,
+    Send,
     // Settings & connectivity
     KeyRound,
     WifiOff,
@@ -170,6 +172,11 @@ impl Icon {
                 r#"<path d="M20 3v4"/><path d="M22 5h-4"/>"#,
                 r#"</svg>"#
             ),
+            Self::Send => concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>"#,
+                r#"</svg>"#
+            ),
             Self::KeyRound => concat!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
                 r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/>"#,
@@ -282,13 +289,28 @@ pub fn icon_tile(
     bg_fn: impl Fn() -> AdaptiveColor + 'static,
     fg_fn: impl Fn() -> AdaptiveColor + 'static,
 ) -> View {
+    dynamic_icon_tile(move || icon, icon_size, tile_size, radius, bg_fn, fg_fn)
+}
+
+/// Renders a reactive icon inside a bordered, continuous-corner tile.
+pub fn dynamic_icon_tile(
+    icon_fn: impl Fn() -> Icon + 'static,
+    icon_size: f32,
+    tile_size: f32,
+    radius: f32,
+    bg_fn: impl Fn() -> AdaptiveColor + 'static,
+    fg_fn: impl Fn() -> AdaptiveColor + 'static,
+) -> View {
     view()
         .w(px(tile_size))
         .h(px(tile_size))
         .rounded(px(radius))
+        .border_curve(BorderCurve::Continuous)
+        .border_1()
+        .border_color(move || theme().border)
         .bg(bg_fn)
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .child(icon_view(icon, icon_size, fg_fn))
+        .child(dynamic_icon_view(icon_fn, icon_size, fg_fn))
 }

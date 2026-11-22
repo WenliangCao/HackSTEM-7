@@ -80,6 +80,7 @@ pub fn alerts_view() -> impl IntoElement {
                 .p_4()
                 .gap_4()
                 .child(offline_ready_banner(store))
+                .child(daily_briefing_card(store))
                 .child(section_title(move || t!("alerts_upcoming_today")).px_1())
                 .child(
                     grouped_card(20.0)
@@ -95,9 +96,111 @@ pub fn alerts_view() -> impl IntoElement {
                             move |alert, _| alert_row(store, alert),
                         )),
                 )
+                .child(alert_polish_callout(store))
                 .child(section_title(move || t!("alerts_sms_section")).px_1())
                 .child(sms_card(store, timeline)),
         )
+}
+
+fn daily_briefing_card(store: AppStore) -> impl IntoElement {
+    when(
+        move || {
+            store
+                .daily_briefings
+                .with(|briefings| !briefings.is_empty())
+        },
+        move || {
+            grouped_card(20.0)
+                .p_4()
+                .gap_3()
+                .test_id("alerts-daily-briefing-card")
+                .child(section_title(move || t!("alerts_briefing_section")))
+                .child(
+                    text(move || {
+                        store.daily_briefings.with(|briefings| {
+                            briefings
+                                .first()
+                                .map(|briefing| briefing.headline.clone())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .test_id("alerts-briefing-headline")
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground),
+                )
+                .child(
+                    text(move || {
+                        store.daily_briefings.with(|briefings| {
+                            briefings
+                                .first()
+                                .map(|briefing| briefing.summary.clone())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .test_id("alerts-briefing-summary")
+                    .text_size(px(13.0))
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    text(move || {
+                        store.daily_briefings.with(|briefings| {
+                            briefings
+                                .first()
+                                .map(|briefing| briefing.action_hint.clone())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .text_size(px(13.0))
+                    .text_color(move || theme().foreground),
+                )
+                .child(compact_tag(move || t!("alerts_briefing_offline_badge")))
+        },
+    )
+}
+
+fn compact_tag(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    view()
+        .self_start()
+        .rounded_full()
+        .bg(move || theme().muted)
+        .px_2()
+        .py_1()
+        .child(
+            text(label)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+fn alert_polish_callout(store: AppStore) -> impl IntoElement {
+    when(
+        move || store.alert_polish_note.get().is_some(),
+        move || {
+            grouped_card(12.0)
+                .p_3()
+                .gap_1()
+                .test_id("alerts-ai-polished")
+                .child(
+                    text(move || t!("alerts_ai_polished_label"))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    text(move || {
+                        store
+                            .alert_polish_note
+                            .get()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .text_size(px(13.0))
+                    .text_color(move || theme().foreground),
+                )
+        },
+    )
 }
 
 fn offline_ready_banner(store: AppStore) -> impl IntoElement {
@@ -191,16 +294,38 @@ fn alert_row(store: AppStore, alert: ReadSignal<MergedFieldAlert>) -> impl IntoE
             view()
                 .flex_1()
                 .gap(px(3.0))
+                .child(alert_role_badge(store))
                 .child(alert_title(move || {
-                    alert.with(|alert| alert.title(store.locale.get()))
+                    let locale = store.locale.get();
+                    let role = store.role.get();
+                    let crew_size = store.weekly_plan_crew_size.get().max(1);
+                    store.report.with(|report| {
+                        alert.with(|alert| alert.role_title(report, locale, role, crew_size))
+                    })
                 }))
                 .child(
                     alert_caption(move || {
-                        alert.with(|alert| alert.description(store.locale.get(), store.role.get()))
+                        let locale = store.locale.get();
+                        let role = store.role.get();
+                        alert.with(|alert| alert.role_description(locale, role))
                     })
                     .tabular_nums(),
                 ),
         )
+}
+
+fn alert_role_badge(store: AppStore) -> impl IntoElement {
+    compact_tag(move || match store.role.get() {
+        Role::SiteTechnician => t!("alerts_role_technician_badge"),
+        Role::SiteManager => {
+            let crews = store.weekly_plan_crew_size.get().max(1);
+            if crews == 1 {
+                t!("alerts_role_manager_badge_single")
+            } else {
+                t!("alerts_role_manager_badge_plural", crews = crews)
+            }
+        }
+    })
 }
 
 fn sms_card(store: AppStore, timeline: Memo<Vec<MergedFieldAlert>>) -> impl IntoElement {
@@ -384,6 +509,84 @@ impl MergedFieldAlert {
         self.primary.title(locale)
     }
 
+    fn role_title(
+        &self,
+        report: &AssessmentReport,
+        locale: LocaleCode,
+        role: Role,
+        crew_size: usize,
+    ) -> String {
+        let task = localized_task_name(&report.task, locale);
+        let crew_size = crew_size.max(1);
+        if self.primary.kind.is_critical() {
+            return match role {
+                Role::SiteTechnician => match (&self.primary.kind, locale) {
+                    (AlertKind::Lightning, LocaleCode::En) => {
+                        "Descend immediately — lightning risk".to_owned()
+                    }
+                    (AlertKind::Lightning, LocaleCode::De) => {
+                        "Sofort absteigen — Blitzgefahr".to_owned()
+                    }
+                    (AlertKind::Lightning, LocaleCode::Es) => {
+                        "Desciende de inmediato — riesgo de rayos".to_owned()
+                    }
+                    (AlertKind::Stop(check), LocaleCode::En) => format!(
+                        "Descend immediately — {} {} limit",
+                        metric_label(check.metric, locale).to_lowercase(),
+                        if check.metric.is_lower_bound() {
+                            "below"
+                        } else {
+                            "over"
+                        }
+                    ),
+                    (AlertKind::Stop(check), LocaleCode::De) => format!(
+                        "Sofort absteigen — {} außerhalb des Grenzwerts",
+                        metric_label(check.metric, locale)
+                    ),
+                    (AlertKind::Stop(check), LocaleCode::Es) => format!(
+                        "Desciende de inmediato — {} fuera de límite",
+                        metric_label(check.metric, locale).to_lowercase()
+                    ),
+                    _ => self.primary.title(locale),
+                },
+                Role::SiteManager => match locale {
+                    LocaleCode::En => format!(
+                        "Reschedule {task}, affecting {}",
+                        english_technician_count(crew_size)
+                    ),
+                    LocaleCode::De => {
+                        format!("{task} verschieben — {crew_size} Techniker betroffen")
+                    }
+                    LocaleCode::Es => format!(
+                        "Reprogramar {task}, afecta a {}",
+                        spanish_technician_count(crew_size)
+                    ),
+                },
+            };
+        }
+        if role == Role::SiteManager
+            && matches!(
+                &self.primary.kind,
+                AlertKind::Descend | AlertKind::Warning(_)
+            )
+        {
+            return match locale {
+                LocaleCode::En => format!(
+                    "Review {task} schedule — {} affected",
+                    english_technician_count(crew_size)
+                ),
+                LocaleCode::De => {
+                    format!("Zeitplan für {task} prüfen — {crew_size} Techniker betroffen")
+                }
+                LocaleCode::Es => format!(
+                    "Revisar horario de {task} — {} afectados",
+                    spanish_technician_count(crew_size)
+                ),
+            };
+        }
+        self.title(locale)
+    }
+
     fn description(&self, locale: LocaleCode, role: Role) -> String {
         if self.items.len() <= 1 {
             return self.primary.description(locale, role);
@@ -419,6 +622,118 @@ impl MergedFieldAlert {
             )
         };
         format!("{} {instruction}", causes.join(" "))
+    }
+
+    fn role_description(&self, locale: LocaleCode, role: Role) -> String {
+        if self.primary.kind.is_critical() {
+            return match role {
+                Role::SiteTechnician => self.description(locale, role),
+                Role::SiteManager => {
+                    let mut causes = Vec::new();
+                    for item in &self.items {
+                        let cause = item.cause_sentence(locale);
+                        if !causes.contains(&cause) {
+                            causes.push(cause);
+                        }
+                    }
+                    let action = localized(
+                        locale,
+                        "Move affected crews to safety, then reschedule the work window.",
+                        "Bringen Sie betroffene Teams in Sicherheit und planen Sie das Arbeitszeitfenster neu.",
+                        "Ponga a los equipos afectados a salvo y reprograme la franja de trabajo.",
+                    );
+                    format!("{} {action}", causes.join(" "))
+                }
+            };
+        }
+        if role == Role::SiteManager
+            && matches!(
+                &self.primary.kind,
+                AlertKind::Descend | AlertKind::Warning(_)
+            )
+        {
+            return localized(
+                locale,
+                "Review the schedule and prepare an alternate crew window if conditions worsen.",
+                "Prüfen Sie den Zeitplan und bereiten Sie bei einer Verschlechterung ein alternatives Teamzeitfenster vor.",
+                "Revise el horario y prepare una franja alternativa para el equipo si empeoran las condiciones.",
+            )
+            .to_owned();
+        }
+        self.description(locale, role)
+    }
+}
+
+fn localized_task_name(task: &hackstem_core::TaskId, locale: LocaleCode) -> String {
+    let name = match (task, locale) {
+        (hackstem_core::TaskId::SiteAccess, LocaleCode::En) => "Site Access",
+        (hackstem_core::TaskId::SiteAccess, LocaleCode::De) => "Standortzugang",
+        (hackstem_core::TaskId::SiteAccess, LocaleCode::Es) => "Acceso al sitio",
+        (hackstem_core::TaskId::MajorCorrectiveMaintenance, LocaleCode::En) => {
+            "Major Corrective Maintenance"
+        }
+        (hackstem_core::TaskId::MajorCorrectiveMaintenance, LocaleCode::De) => {
+            "Größere korrektive Wartung"
+        }
+        (hackstem_core::TaskId::MajorCorrectiveMaintenance, LocaleCode::Es) => {
+            "Mantenimiento correctivo mayor"
+        }
+        (hackstem_core::TaskId::CraneOperation, LocaleCode::En) => "Crane Operation",
+        (hackstem_core::TaskId::CraneOperation, LocaleCode::De) => "Kranbetrieb",
+        (hackstem_core::TaskId::CraneOperation, LocaleCode::Es) => "Operación de grúa",
+        (hackstem_core::TaskId::BladeReplacement, LocaleCode::En) => "Blade Replacement",
+        (hackstem_core::TaskId::BladeReplacement, LocaleCode::De) => "Rotorblattwechsel",
+        (hackstem_core::TaskId::BladeReplacement, LocaleCode::Es) => "Reemplazo de pala",
+        (hackstem_core::TaskId::BladeDelaminationRepair, LocaleCode::En) => {
+            "Blade Delamination Repair"
+        }
+        (hackstem_core::TaskId::BladeDelaminationRepair, LocaleCode::De) => {
+            "Reparatur einer Rotorblatt-Delamination"
+        }
+        (hackstem_core::TaskId::BladeDelaminationRepair, LocaleCode::Es) => {
+            "Reparación de delaminación de pala"
+        }
+        (hackstem_core::TaskId::TowerNacelleInspection, LocaleCode::En) => {
+            "Tower Nacelle Inspection"
+        }
+        (hackstem_core::TaskId::TowerNacelleInspection, LocaleCode::De) => {
+            "Turm- und Gondelinspektion"
+        }
+        (hackstem_core::TaskId::TowerNacelleInspection, LocaleCode::Es) => {
+            "Inspección de torre y góndola"
+        }
+        (hackstem_core::TaskId::Custom(slug), _) => return humanize_task_slug(slug),
+    };
+    name.to_owned()
+}
+
+fn humanize_task_slug(slug: &str) -> String {
+    slug.split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+fn english_technician_count(count: usize) -> String {
+    if count == 1 {
+        "1 technician".to_owned()
+    } else {
+        format!("{count} technicians")
+    }
+}
+
+fn spanish_technician_count(count: usize) -> String {
+    if count == 1 {
+        "1 técnico".to_owned()
+    } else {
+        format!("{count} técnicos")
     }
 }
 
@@ -762,7 +1077,7 @@ mod tests {
         app.wait_for("id:alerts-offline-ready")?;
         app.wait_for("Wind approaching warning level")?;
         app.wait_for("Safe window ends at 14:00. Start wrapping up.")?;
-        app.wait_for("Stop work — lightning risk")?;
+        app.wait_for("Descend immediately — lightning risk")?;
         app.wait_for(
             "Thunderstorm likely from 14:00. Gusts reach 14.8 m/s at 14:00. Leave the nacelle.",
         )?;
@@ -776,19 +1091,22 @@ mod tests {
         );
         app.wait_for("Site Alert Service · 13:45")?;
 
-        for (language, prefix, reading) in [
+        for (language, headline, prefix, reading) in [
             (
                 None,
+                "Descend immediately — lightning risk",
                 "STOP WORK Hardegsen",
                 "lightning risk & gusts 14.8 m/s (limit 12) from 14:00",
             ),
             (
                 Some("Deutsch"),
+                "Sofort absteigen — Blitzgefahr",
                 "ARBEIT EINSTELLEN Hardegsen",
                 "Blitzgefahr & Böen 14,8 m/s (Grenze 12) ab 14:00",
             ),
             (
                 Some("Español"),
+                "Desciende de inmediato — riesgo de rayos",
                 "DETÉN EL TRABAJO Hardegsen",
                 "riesgo de rayos y ráfagas 14,8 m/s (límite 12) desde 14:00",
             ),
@@ -796,6 +1114,7 @@ mod tests {
             if let Some(language) = language {
                 app.press(language)?;
             }
+            app.wait_for(&format!("text:{headline}"))?;
             app.wait_for(&format!("text:/^{prefix}/"))?;
             let texts = app.screen().texts();
             let sms = texts
@@ -808,7 +1127,7 @@ mod tests {
         app.press("Other role")?;
         app.wait_for("Sin alertas activas para el plan actual.")?;
         app.press("Deutsch")?;
-        app.wait_for("Arbeit einstellen — Blitzgefahr")?;
+        app.wait_for("Sofort absteigen — Blitzgefahr")?;
         app.press("Clear")?;
         app.wait_for("Keine aktiven Warnungen für den Plan.")?;
         Ok(())

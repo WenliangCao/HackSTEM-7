@@ -32,3 +32,7 @@ path = "src/bin/thresholds_import.rs"
 [[bin]]
 name = "llm-mock"
 path = "src/bin/llm_mock.rs"
+
+[[bin]]
+name = "check-cases"
+path = "src/bin/check_cases.rs"

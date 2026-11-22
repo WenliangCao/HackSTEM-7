@@ -9,7 +9,10 @@ use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, ai_protocol_display_name, app_store};
-use crate::ui::controls::{empty_state, grouped_card, list_divider, section_title, sheet_grabber};
+use crate::ui::controls::{
+    DisclosureTriggerStyle, collapsible_section, disclosure_trigger, empty_state, grouped_card,
+    list_divider, section_title, sheet_grabber,
+};
 use crate::ui::icons::{Icon, dynamic_icon_view, icon_tile, icon_view};
 use crate::ui::motion::{BASE_MS, FAST_MS, enter_fade_up};
 use crate::ui::theme::{
@@ -622,6 +625,18 @@ fn legend_item(
         )
 }
 
+fn within_limits_summary(store: AppStore, remainder: Memo<Vec<FactorReading>>) -> SharedString {
+    let locale = store.locale.get();
+    let factors = remainder.with(|readings| {
+        readings
+            .iter()
+            .map(|factor| metric_label(factor.metric, locale))
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    t!("within_limits_summary", factors = factors).into()
+}
+
 fn factors_section(store: AppStore, factors: Memo<Vec<FactorReading>>) -> impl IntoElement {
     let expanded = signal(false);
     let count = computed(move || {
@@ -685,34 +700,24 @@ fn factors_section(store: AppStore, factors: Memo<Vec<FactorReading>>) -> impl I
                 .child(when(
                     move || !remainder.with(Vec::is_empty),
                     move || {
-                        view()
-                            .child(list_divider())
-                            .child(
-                                row_button()
-                                    .test_id("factors-within-limits-row")
-                                    .px_4()
-                                    .py(px(14.0))
+                        view().child(list_divider()).child(collapsible_section(
+                            expanded,
+                            disclosure_trigger(
+                                expanded,
+                                "factors-within-limits-row",
+                                move || Some(within_limits_summary(store, remainder)),
+                                DisclosureTriggerStyle::Factors,
+                                view()
+                                    .flex_1()
+                                    .flex_row()
+                                    .items_center()
                                     .gap(px(10.0))
-                                    .min_h(px(48.0))
-                                    .on_press(move || expanded.update(|value| *value = !*value))
                                     .child(icon_view(Icon::CircleCheck, 18.0, || go_tone().solid))
                                     .child(
-                                        text(move || {
-                                            let locale = store.locale.get();
-                                            let factors = remainder.with(|readings| {
-                                                readings
-                                                    .iter()
-                                                    .map(|factor| {
-                                                        metric_label(factor.metric, locale)
-                                                    })
-                                                    .collect::<Vec<_>>()
-                                                    .join(", ")
-                                            });
-                                            t!("within_limits_summary", factors = factors)
-                                        })
-                                        .flex_1()
-                                        .text_size(px(13.0))
-                                        .text_color(|| theme().muted_foreground),
+                                        text(move || within_limits_summary(store, remainder))
+                                            .flex_1()
+                                            .text_size(px(13.0))
+                                            .text_color(|| theme().muted_foreground),
                                     )
                                     .child(dynamic_icon_view(
                                         move || {
@@ -725,25 +730,21 @@ fn factors_section(store: AppStore, factors: Memo<Vec<FactorReading>>) -> impl I
                                         16.0,
                                         text_subtle,
                                     )),
-                            )
-                            .child(when(
-                                move || expanded.get(),
-                                move || {
-                                    view()
-                                        .when(!reduce_motion(), |content| {
-                                            content.bind_motion(&enter_fade_up())
-                                        })
-                                        .child(each(
-                                            move || remainder.get(),
-                                            |factor| factor.metric,
-                                            move |factor, _| {
-                                                view()
-                                                    .child(list_divider())
-                                                    .child(factor_row(factor, store))
-                                            },
-                                        ))
-                                },
-                            ))
+                            ),
+                            view()
+                                .when(!reduce_motion(), |content| {
+                                    content.bind_motion(&enter_fade_up())
+                                })
+                                .child(each(
+                                    move || remainder.get(),
+                                    |factor| factor.metric,
+                                    move |factor, _| {
+                                        view()
+                                            .child(list_divider())
+                                            .child(factor_row(factor, store))
+                                    },
+                                )),
+                        ))
                     },
                 ))
                 .child(when(
@@ -978,94 +979,95 @@ fn guidance_card(store: AppStore) -> impl IntoElement {
     let expanded = signal(false);
     grouped_card(16.0)
         .test_id("decision-guidance")
-        .child(
-            row_button()
-                .test_id("explain-toggle-btn")
-                .p_4()
-                .gap_3()
-                .min_h(px(64.0))
-                .on_press(move || expanded.update(|value| *value = !*value))
-                .child(icon_view(Icon::Sparkles, 20.0, || theme().primary))
-                .child(
-                    view()
-                        .flex_1()
-                        .gap(px(2.0))
-                        .child(
-                            text(move || t!("ai_guidance"))
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(|| theme().foreground),
-                        )
-                        .child(
-                            text(move || {
-                                store.ai_config.with(|config| {
-                                    if store.offline_mode.get()
-                                        || config.protocol == AiProtocolKind::Offline
-                                    {
-                                        t!("offline_advisor_sub")
-                                    } else if config.model.trim().is_empty() {
-                                        ai_protocol_display_name(
-                                            config.protocol,
-                                            store.locale.get(),
-                                        )
-                                        .into()
-                                    } else {
-                                        config.model.clone()
-                                    }
-                                })
-                            })
-                            .test_id("guidance-source")
-                            .text_size(px(13.0))
-                            .text_color(|| theme().muted_foreground),
-                        ),
-                )
-                .child(icon_view(Icon::ChevronDown, 18.0, text_subtle)),
-        )
-        .child(when(
-            move || expanded.get(),
-            move || {
-                view().child(list_divider()).child(
-                    view()
-                        .p_4()
-                        .gap_2()
-                        .when(!reduce_motion(), |content| {
-                            content.bind_motion(&enter_fade_up())
-                        })
-                        .child(
-                            text(move || store.advice.with(|advice| advice.what.clone()))
-                                .test_id("guidance-what")
-                                .text_sm(),
-                        )
-                        .child(
-                            text(move || store.advice.with(|advice| advice.why.clone()))
-                                .test_id("guidance-why")
-                                .text_sm(),
-                        )
-                        .child(
-                            text(move || store.advice.with(|advice| advice.who.clone()))
-                                .test_id("guidance-who")
-                                .text_sm(),
-                        )
-                        .child(
-                            text(move || store.advice.with(|advice| advice.action_text.clone()))
-                                .test_id("decision-action-text")
-                                .text_sm(),
-                        )
-                        .child(when(
-                            move || store.advice.with(|advice| advice.when_improves.is_some()),
-                            move || {
+        .child(collapsible_section(
+            expanded,
+            disclosure_trigger(
+                expanded,
+                "explain-toggle-btn",
+                move || Some(t!("ai_guidance").into()),
+                DisclosureTriggerStyle::Guidance,
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(icon_view(Icon::Sparkles, 20.0, || theme().primary))
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(2.0))
+                            .child(
+                                text(move || t!("ai_guidance"))
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
                                 text(move || {
-                                    store.advice.with(|advice| {
-                                        advice.when_improves.clone().unwrap_or_default()
+                                    store.ai_config.with(|config| {
+                                        if store.offline_mode.get()
+                                            || config.protocol == AiProtocolKind::Offline
+                                        {
+                                            t!("offline_advisor_sub")
+                                        } else if config.model.trim().is_empty() {
+                                            ai_protocol_display_name(
+                                                config.protocol,
+                                                store.locale.get(),
+                                            )
+                                            .into()
+                                        } else {
+                                            config.model.clone()
+                                        }
                                     })
                                 })
-                                .test_id("guidance-when-improves")
-                                .text_sm()
-                                .tabular_nums()
-                            },
-                        )),
-                )
-            },
+                                .test_id("guidance-source")
+                                .text_size(px(13.0))
+                                .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(icon_view(Icon::ChevronDown, 18.0, text_subtle)),
+            ),
+            view().child(list_divider()).child(
+                view()
+                    .p_4()
+                    .gap_2()
+                    .when(!reduce_motion(), |content| {
+                        content.bind_motion(&enter_fade_up())
+                    })
+                    .child(
+                        text(move || store.advice.with(|advice| advice.what.clone()))
+                            .test_id("guidance-what")
+                            .text_sm(),
+                    )
+                    .child(
+                        text(move || store.advice.with(|advice| advice.why.clone()))
+                            .test_id("guidance-why")
+                            .text_sm(),
+                    )
+                    .child(
+                        text(move || store.advice.with(|advice| advice.who.clone()))
+                            .test_id("guidance-who")
+                            .text_sm(),
+                    )
+                    .child(
+                        text(move || store.advice.with(|advice| advice.action_text.clone()))
+                            .test_id("decision-action-text")
+                            .text_sm(),
+                    )
+                    .child(when(
+                        move || store.advice.with(|advice| advice.when_improves.is_some()),
+                        move || {
+                            text(move || {
+                                store
+                                    .advice
+                                    .with(|advice| advice.when_improves.clone().unwrap_or_default())
+                            })
+                            .test_id("guidance-when-improves")
+                            .text_sm()
+                            .tabular_nums()
+                        },
+                    )),
+            ),
         ))
 }
 

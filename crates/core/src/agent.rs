@@ -681,13 +681,7 @@ pub fn offline_copilot_answer(
     let base_site = inherited_site.unwrap_or(ctx.default_site_id);
 
     let intent = offline_intent::parse_offline_intent(
-        question,
-        ctx.today,
-        ctx.role,
-        base_task,
-        base_site,
-        ctx.sites,
-        ctx.tasks,
+        question, ctx.today, ctx.role, base_task, base_site, ctx.sites, ctx.tasks,
     );
 
     let mut records = Vec::new();
@@ -956,7 +950,10 @@ pub fn offline_copilot_answer(
             ctx.eval_options,
         ) {
             let advice = offline_advisor::explain_what_if(&result, ctx.locale);
-            let text = format!("{} — {} {}", advice.headline, advice.action_text, advice.why);
+            let text = format!(
+                "{} — {} {}",
+                advice.headline, advice.action_text, advice.why
+            );
             return CopilotReply {
                 text,
                 source_label,

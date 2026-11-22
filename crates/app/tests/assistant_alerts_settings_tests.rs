@@ -88,6 +88,39 @@ fn AlertsHarness() -> impl IntoElement {
         .child(alerts_view())
 }
 
+#[component]
+fn RoleAwareAlertsHarness() -> impl IntoElement {
+    let store = AppStore::new();
+    provide_context(store);
+    view()
+        .flex_1()
+        .child(
+            app_button("Technician", ButtonVariant::Secondary, move || {
+                store.select_role(Role::SiteTechnician)
+            })
+            .test_id("select-technician-role"),
+        )
+        .child(
+            app_button("Manager with 1 crew", ButtonVariant::Secondary, move || {
+                store.set_weekly_plan_crew_size(1);
+                store.select_role(Role::SiteManager);
+            })
+            .test_id("select-manager-single-role"),
+        )
+        .child(
+            app_button(
+                "Manager with 3 crews",
+                ButtonVariant::Secondary,
+                move || {
+                    store.set_weekly_plan_crew_size(3);
+                    store.select_role(Role::SiteManager);
+                },
+            )
+            .test_id("select-manager-role"),
+        )
+        .child(alerts_view())
+}
+
 fn storage(offline: bool) -> Arc<MemoryStorage> {
     MemoryStorage::new([(
         OFFLINE_KEY.to_owned(),
@@ -255,25 +288,264 @@ fn open_settings(app: &mut Headless) -> Result<(), String> {
 
 #[test]
 fn assistant_chips_show_grounded_offline_answers() -> Result<(), String> {
-    let network = no_network();
-    let mut app = start::<App>(storage(true), network.clone())?;
-    app.press("id:nav-tab-assistant")?;
-    app.wait_for("text:Choose a question below or ask about your current task.")?;
+    let cases = [
+        (
+            "en",
+            [
+                "Can I move this task from Tuesday to Wednesday?",
+                "Can one technician safely perform two tasks at the same site tomorrow?",
+                "What is the earliest time window for this maintenance activity?",
+            ],
+            [
+                "offline_assess_task_1-0",
+                "offline_plan_week_1-0",
+                "offline_find_windows_1-0",
+            ],
+            "Checked Wed",
+            "Offline advisor",
+        ),
+        (
+            "de",
+            [
+                "Kann ich diese Aufgabe von Dienstag auf Mittwoch verlegen?",
+                "Kann ein Techniker morgen zwei Aufgaben am selben Standort sicher erledigen?",
+                "Was ist das früheste Zeitfenster für diese Wartungsaktivität?",
+            ],
+            [
+                "offline_assess_task_1-0",
+                "offline_plan_week_1-0",
+                "offline_find_windows_1-0",
+            ],
+            "Geprüft Mi",
+            "Offline-Berater",
+        ),
+        (
+            "es",
+            [
+                "¿Puedo mover esta tarea del martes al miércoles?",
+                "¿Puede un técnico realizar con seguridad dos tareas en el mismo sitio mañana?",
+                "¿Cuál es la ventana de tiempo más temprana para esta actividad de mantenimiento?",
+            ],
+            [
+                "offline_assess_task_1-0",
+                "offline_plan_week_1-0",
+                "offline_find_windows_1-0",
+            ],
+            "Consultado mié",
+            "Asesor sin conexión",
+        ),
+    ];
+    let chip_ids = ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"];
+
+    for (locale, questions, tool_cards, wednesday_title, source) in cases {
+        for (index, question) in questions.into_iter().enumerate() {
+            let network = no_network();
+            let storage = MemoryStorage::new([
+                (OFFLINE_KEY.to_owned(), "1".to_owned()),
+                ("hackstem.language_pref.v1".to_owned(), locale.to_owned()),
+            ]);
+            let mut app = start::<App>(storage, network.clone())?;
+            app.press("id:nav-tab-assistant")?;
+            app.wait_for(&format!("id:{}", chip_ids[index]))?;
+            app.press(&format!("id:{}", chip_ids[index]))?;
+            app.wait_for(&format!("id:tool-card-{}", tool_cards[index]))?;
+            assert_eq!(
+                app.screen()
+                    .texts()
+                    .into_iter()
+                    .filter(|visible| *visible == question)
+                    .count(),
+                2,
+                "Expected the chip and submitted question to show {question:?}; visible text: {:?}",
+                app.screen().texts()
+            );
+            assert!(app.shows(source));
+            match index {
+                0 => assert!(
+                    app.screen()
+                        .texts()
+                        .iter()
+                        .any(|visible| visible.contains(wednesday_title))
+                ),
+                1 => assert!(app.shows(match locale {
+                    "en" => "Weekly crew plan",
+                    "de" => "Wöchentlicher Einsatzplan",
+                    _ => "Plan semanal de equipo",
+                })),
+                _ => {
+                    let title_fragment = match locale {
+                        "en" => "Found",
+                        "de" => "Zeitfenster für",
+                        _ => "ventanas para",
+                    };
+                    assert!(
+                        app.screen()
+                            .texts()
+                            .iter()
+                            .any(|visible| visible.contains(title_fragment))
+                    );
+                }
+            }
+            assert!(network.requests().is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn assistant_quick_questions_fit_narrow_mobile_touch_targets() -> Result<(), String> {
+    for (os, width, height, min_target) in [
+        (Os::Ios, 390.0, 844.0, 44.0),
+        (Os::Android, 412.0, 915.0, 48.0),
+    ] {
+        for locale in ["en", "de", "es"] {
+            let root = Root::of::<App>()
+                .url_schemes(["fieldsafety"])
+                .tokens(embedded_theme_tokens())
+                .translations(embedded_translations());
+            let mut config = EngineConfig::new(root);
+            config.viewport = Size::new(px(width), px(height));
+            config.environment.os = os;
+            config.environment.reduce_motion = true;
+            config.storage = Some(MemoryStorage::new([
+                (OFFLINE_KEY.to_owned(), "1".to_owned()),
+                ("hackstem.language_pref.v1".to_owned(), locale.to_owned()),
+            ]));
+            let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+            app.first_render()?;
+            app.open_with_url("fieldsafety://open?tab=assistant")?;
+            app.wait_for("id:assistant-input")?;
+
+            for (font_scale, scheme) in [(1.0, ColorScheme::Light), (1.3, ColorScheme::Dark)] {
+                app.set_environment("appearance and text size", |environment| {
+                    environment.color_scheme = scheme;
+                    environment.font_scale = font_scale;
+                })?;
+                let nodes = app.screen().layout_nodes();
+                let node = |id| {
+                    nodes
+                        .iter()
+                        .find(|node| node.test_id.as_deref() == Some(id))
+                        .unwrap_or_else(|| panic!("missing layout node {id}"))
+                };
+                let conversation = node("assistant-conversation").bounds;
+                let input = node("assistant-input").bounds;
+                for id in ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"] {
+                    let context = format!("{os:?}, {locale}, font scale {font_scale}, {id}");
+                    let chip = node(id);
+                    let bounds = chip.bounds;
+                    assert!(
+                        bounds.size.height >= px(min_target) && bounds.size.width >= px(min_target),
+                        "{context}: touch target below {min_target}pt: {bounds:?}"
+                    );
+                    let right = bounds.origin.x + bounds.size.width;
+                    let bottom = bounds.origin.y + bounds.size.height;
+                    assert!(
+                        bounds.origin.x >= px(0.0) && right <= px(width),
+                        "{context}: button extends outside the viewport: {bounds:?}"
+                    );
+                    let label = nodes
+                        .iter()
+                        .find(|node| node.parent == chip.id && node.text.is_some())
+                        .expect("quick question label")
+                        .bounds;
+                    assert!(
+                        label.origin.x >= bounds.origin.x
+                            && label.origin.x + label.size.width <= right
+                            && label.origin.y >= bounds.origin.y
+                            && label.origin.y + label.size.height <= bottom,
+                        "{context}: label extends outside its button: {label:?}, {bounds:?}"
+                    );
+                    assert!(
+                        conversation.size.height > bounds.size.height
+                            && conversation.origin.y + conversation.size.height <= bounds.origin.y
+                            && bottom <= input.origin.y,
+                        "{context}: question must fit between the conversation and composer"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn assistant_quick_questions_compact_after_chat_and_remain_scrollable_and_usable()
+-> Result<(), String> {
+    let root = Root::of::<App>()
+        .url_schemes(["fieldsafety"])
+        .tokens(embedded_theme_tokens())
+        .translations(embedded_translations());
+    let mut config = EngineConfig::new(root);
+    config.viewport = Size::new(px(390.0), px(844.0));
+    config.environment.os = Os::Ios;
+    config.environment.reduce_motion = true;
+    config.storage = Some(MemoryStorage::new([
+        (OFFLINE_KEY.to_owned(), "1".to_owned()),
+        ("hackstem.language_pref.v1".to_owned(), "en".to_owned()),
+    ]));
+    config.network = Some(no_network());
+    let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+    app.first_render()?;
+    app.open_with_url("fieldsafety://open?tab=assistant")?;
+    app.wait_for("id:assistant-input")?;
+
+    let empty_nodes = app.screen().layout_nodes();
+    let empty_actions = empty_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-quick-actions-empty"))
+        .expect("empty-state quick actions")
+        .bounds;
+    let conversation_before = empty_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-conversation"))
+        .expect("conversation bounds")
+        .bounds;
+    assert!(empty_actions.size.height > px(48.0));
 
     app.press("id:chip-move-tomorrow")?;
-    app.wait_for("text:/^Rescheduling:/")?;
-    assert_eq!(app.screen().count("text:Move to tomorrow?")?, 2);
+    app.wait_for("id:tool-card-offline_assess_task_1-0")?;
+
+    let chat_nodes = app.screen().layout_nodes();
+    let actions = chat_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-quick-actions"))
+        .expect("horizontal quick actions")
+        .bounds;
+    let conversation_after = chat_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-conversation"))
+        .expect("conversation bounds")
+        .bounds;
+    let input = chat_nodes
+        .iter()
+        .find(|node| node.test_id.as_deref() == Some("assistant-input"))
+        .expect("composer bounds")
+        .bounds;
+    let chip_bounds = ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"].map(|id| {
+        chat_nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing compact quick action {id}"))
+            .bounds
+    });
+
+    assert_eq!(actions.size.height, px(48.0));
+    assert!(conversation_after.size.height >= conversation_before.size.height + px(100.0));
+    assert!(actions.origin.y >= conversation_after.origin.y + conversation_after.size.height);
+    assert!(actions.origin.y + actions.size.height <= input.origin.y);
+    assert!(chip_bounds.iter().all(|bounds| {
+        bounds.size.height >= px(48.0) && bounds.origin.y == chip_bounds[0].origin.y
+    }));
+    assert!(
+        chip_bounds[2].origin.x + chip_bounds[2].size.width > actions.origin.x + actions.size.width
+    );
+
     app.press("id:chip-two-tasks")?;
-    app.wait_for("text:/^Both tasks/")?;
-    assert_eq!(app.screen().count("text:Two tasks tomorrow?")?, 2);
+    app.wait_for("id:tool-card-offline_plan_week_1-0")?;
+    app.scroll("id:assistant-quick-actions", px(1_000.0))?;
     app.press("id:chip-earliest")?;
-    app.wait_for("text:/^Earliest suitable window found/")?;
-    assert_eq!(app.screen().count("text:Earliest safe window?")?, 2);
-    app.wait_for("text:/Schedule the task in this window/")?;
-    assert_eq!(app.screen().count("text:Offline advisor")?, 3);
-    assert!(!app.shows("Offline Deterministic"));
-    assert!(!app.shows("Choose a question below or ask about your current task."));
-    assert!(network.requests().is_empty());
+    app.wait_for("id:tool-card-offline_find_windows_1-0")?;
     Ok(())
 }
 
@@ -498,10 +770,7 @@ fn assistant_multi_turn_follow_up_preserves_task_and_site_context() -> Result<()
         StubRoute::Handler(Arc::new(|request, reply| {
             let body = request_json(&request.body);
             let msgs = body["messages"].as_array().expect("messages");
-            let last_user_idx = msgs
-                .iter()
-                .rposition(|m| m["role"] == "user")
-                .unwrap_or(0);
+            let last_user_idx = msgs.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
             let has_tool = msgs[last_user_idx..].iter().any(|m| m["role"] == "tool");
             let user_text = msgs
                 .iter()
@@ -556,7 +825,9 @@ fn assistant_multi_turn_follow_up_preserves_task_and_site_context() -> Result<()
     let messages = followup_req["messages"].as_array().expect("messages");
     assert!(
         messages.iter().any(|m| m["role"] == "user"
-            && m["content"].as_str().is_some_and(|c| c.contains("repair blades tomorrow"))),
+            && m["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("repair blades tomorrow"))),
         "follow-up request should include prior conversation history"
     );
     Ok(())
@@ -587,6 +858,53 @@ fn alerts_show_offline_ready_human_timeline_and_clean_sms_bubble() -> Result<(),
             "Alerts screen must not expose internal token `{forbidden}`"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn alerts_role_copy_changes_for_technician_and_manager_crews() -> Result<(), String> {
+    let mut app = start::<RoleAwareAlertsHarness>(storage(true), no_network())?;
+    app.wait_for("text:/^Descend immediately/")?;
+    app.wait_for("text:Prepare to descend")?;
+    app.press("id:select-manager-role")?;
+    app.wait_for("text:/^Reschedule .*affecting 3 technicians/")?;
+    Ok(())
+}
+
+#[test]
+fn manager_alert_badge_uses_singular_and_plural_forms_in_all_locales() -> Result<(), String> {
+    let cases = [
+        (
+            "en",
+            "Manager dispatch · 1 crew",
+            "Manager dispatch · 3 crews",
+        ),
+        ("de", "Leitung · 1 Team", "Leitung · 3 Teams"),
+        ("es", "Supervisión · 1 equipo", "Supervisión · 3 equipos"),
+    ];
+    for (locale, singular, plural) in cases {
+        let storage = MemoryStorage::new([
+            (OFFLINE_KEY.to_owned(), "1".to_owned()),
+            ("hackstem.language_pref.v1".to_owned(), locale.to_owned()),
+        ]);
+        let mut app = start::<RoleAwareAlertsHarness>(storage, no_network())?;
+        app.press("id:select-manager-single-role")?;
+        assert!(app.shows(singular));
+        app.press("id:select-manager-role")?;
+        assert!(app.shows(plural));
+    }
+    Ok(())
+}
+
+#[test]
+fn alerts_daily_briefing_is_offline_ready_for_both_roles() -> Result<(), String> {
+    let mut app = start::<RoleAwareAlertsHarness>(storage(true), no_network())?;
+    app.wait_for("id:alerts-daily-briefing-card")?;
+    app.wait_for("text:/06:00 Briefing · .+today/")?;
+    app.wait_for("text:06:00 local · Offline ready")?;
+    app.press("id:select-manager-role")?;
+    app.wait_for("text:/06:00 Briefing · Weekly plan/")?;
+    app.wait_for("text:06:00 local · Offline ready")?;
     Ok(())
 }
 
@@ -659,12 +977,107 @@ fn settings_sheet_is_interactive_when_initially_open() -> Result<(), String> {
 }
 
 #[test]
+fn settings_radio_groups_tab_to_the_selection_and_select_with_arrows() -> Result<(), String> {
+    let language_key = "hackstem.language_pref.v1";
+    let storage = MemoryStorage::new([(language_key.into(), "en".into())]);
+    let mut app = start::<InitiallyOpenSettingsHarness>(storage.clone(), no_network())?;
+    app.wait_for("id:settings-close-btn")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[LANGUAGE] >> role:radio")?,
+        4
+    );
+    assert!(app.screen().selected("id:lang-en")?);
+
+    app.press_key("tab")?; // Done
+    app.press_key("tab")?; // English, the current selection
+    app.press_key("down")?;
+    assert_eq!(storage.entries()[language_key], "de");
+    let german = app.screen().accessibility_state("id:lang-de")?;
+    assert!(german.selected);
+    assert_eq!(german.checked, Some(Checked::True));
+    let english = app.screen().accessibility_state("id:lang-en")?;
+    assert!(!english.selected);
+    assert_eq!(english.checked, Some(Checked::False));
+
+    app.press_key("tab")?; // Leave the language group in one stop
+    app.press_key("right")?;
+    assert!(app.screen().selected("id:role-manager")?);
+    assert!(!app.screen().selected("id:role-technician")?);
+    Ok(())
+}
+
+#[test]
+fn settings_disclosures_report_expanded_state_for_ai_and_weather() -> Result<(), String> {
+    let mut app = start::<SettingsHarness>(storage(true), no_network())?;
+    open_settings(&mut app)?;
+
+    for id in ["settings-ai-provider-row", "settings-ai-key-row"] {
+        assert_eq!(
+            app.screen()
+                .accessibility_state(&format!("id:{id}"))?
+                .expanded,
+            Some(false)
+        );
+    }
+    app.press("id:settings-ai-key-row")?;
+    assert!(app.screen().matches("id:ai-key-input")?);
+    for id in ["settings-ai-provider-row", "settings-ai-key-row"] {
+        assert_eq!(
+            app.screen()
+                .accessibility_state(&format!("id:{id}"))?
+                .expanded,
+            Some(true)
+        );
+    }
+    app.press("id:settings-ai-provider-row")?;
+    for id in ["settings-ai-provider-row", "settings-ai-key-row"] {
+        assert_eq!(
+            app.screen()
+                .accessibility_state(&format!("id:{id}"))?
+                .expanded,
+            Some(false)
+        );
+    }
+    app.wait_for_gone("id:ai-key-input", Duration::from_secs(2))?;
+
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-weather-source-btn")?
+            .expanded,
+        Some(false)
+    );
+    app.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-weather-source-btn")?
+            .expanded,
+        Some(true)
+    );
+    assert!(app.screen().matches("id:provider-fixture")?);
+    app.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:settings-weather-source-btn")?
+            .expanded,
+        Some(false)
+    );
+    app.wait_for_gone("id:provider-fixture", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
 fn settings_switches_weather_providers_and_caches_stubbed_open_meteo() -> Result<(), String> {
     let storage = storage(false);
     let network = weather_network();
     let mut app = start::<SettingsHarness>(storage.clone(), network.clone())?;
     open_settings(&mut app)?;
     app.press("id:settings-weather-source-btn")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[Weather Data Source] >> role:radio")?,
+        3
+    );
     app.press("id:provider-open-meteo")?;
     app.wait_until("weather requests complete", Duration::from_secs(3), |_| {
         storage
@@ -795,6 +1208,11 @@ fn settings_all_ai_protocol_choices_are_selectable_and_saved() -> Result<(), Str
     let mut app = start::<SettingsHarness>(storage.clone(), no_network())?;
     open_settings(&mut app)?;
     app.press("id:settings-ai-provider-row")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[Protocol] >> role:radio")?,
+        5
+    );
     for (selector, protocol) in [
         (
             "id:ai-proto-openai-responses",

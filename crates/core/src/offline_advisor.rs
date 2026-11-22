@@ -328,7 +328,8 @@ pub fn explain_what_if(result: &WhatIfResult, locale: LocaleCode) -> AdvisorOutp
                             "Second task",
                             "Zweite Aufgabe",
                             "Segunda tarea"
-                        ).to_owned()),
+                        )
+                        .to_owned()),
                     window_text(second, locale)
                 );
                 output.action_text = text(locale,

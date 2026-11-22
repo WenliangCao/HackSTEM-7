@@ -1,20 +1,23 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use chrono::{Duration, NaiveDateTime, NaiveTime};
 use hackstem_core::agent::{
-    AgentConversation, AgentStep, CopilotMessage, CopilotReply, CopilotToolCall, CopilotTurnDriver,
-    ConversationTurn, build_copilot_system_prompt, offline_copilot_answer, record_tool_output,
+    AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotReply, CopilotToolCall,
+    CopilotToolRecord, CopilotTurnDriver, build_copilot_system_prompt, offline_copilot_answer,
+    record_tool_output, validate_grounding,
 };
 use hackstem_core::planner::{WeeklyPlan, configured_manager_tasks, plan_week};
 use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
 use hackstem_core::{
-    Action, AdvisorOutput, AppConfig, AssessmentReport, CacheStatus, EvalOptions, ForecastSeries,
-    LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod, ProvidersConfig, RiskLevel,
-    Role, ScheduledAlert, Site, SitesConfig, TaskId, TaskSpec, TasksConfig, WhatIfIntentKind,
-    WorkingHours, alerts, cache, config, evaluator, offline_advisor, sms, what_if,
+    Action, AdvisorOutput, AlertSeverity, AppConfig, AssessmentReport, CacheStatus, DailyBriefing,
+    EvalOptions, ForecastSeries, LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod,
+    ProvidersConfig, RiskLevel, Role, ScheduledAlert, Site, SitesConfig, TaskId, TaskSpec,
+    TasksConfig, WhatIfIntentKind, WorkingHours, alerts, briefing, cache, config, evaluator,
+    offline_advisor, sms, what_if,
 };
 use hackstem_providers::ai::prompt::{
-    build_assessment_explanation_prompt, build_what_if_explanation_prompt,
+    build_alert_polish_prompt, build_assessment_explanation_prompt,
+    build_what_if_explanation_prompt,
 };
 use hackstem_providers::ai::tools::{
     AgentMessage as ProviderAgentMessage, AgentTurnRequest, ToolCall as ProviderToolCall,
@@ -24,7 +27,8 @@ use hackstem_providers::weather::fixture::FixtureProvider;
 use hackstem_providers::weather::my_weather_energy::MyWeatherEnergyProvider;
 use hackstem_providers::weather::open_meteo::OpenMeteoProvider;
 use hackstem_providers::{
-    AiConfig, AiPrompt, AiProtocolKind, WeatherFetchSpec, WeatherProvider, protocol_for,
+    AiConfig, AiPrompt, AiProtocolKind, ProviderError, WeatherFetchSpec, WeatherProvider,
+    protocol_for,
 };
 use nsh_core::i18n::{Translations, set_locale};
 use nsh_core::notifications::Notification;
@@ -56,6 +60,26 @@ pub enum WeatherProviderKind {
     Fixture,
     OpenMeteo,
     MyWeatherEnergy,
+}
+
+/// The source of the forecast currently displayed, independent of the selected provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForecastSource {
+    Fixture,
+    OpenMeteo,
+    OpenMeteoFallback,
+    MyWeatherEnergy,
+    Cached,
+}
+
+impl ForecastSource {
+    fn retained(forecast: &ForecastSeries) -> Self {
+        if forecast.source == "fixture" {
+            Self::Fixture
+        } else {
+            Self::Cached
+        }
+    }
 }
 
 impl WeatherProviderKind {
@@ -190,11 +214,14 @@ pub struct AppStore {
     pub ai_config: Signal<AiConfig>,
     pub ai_test_status: Signal<SharedString>,
     pub forecast: Signal<ForecastSeries>,
+    pub forecast_source: Signal<ForecastSource>,
     pub cache_bytes: Signal<usize>,
     pub cache_status: Signal<CacheStatus>,
     pub report: Signal<AssessmentReport>,
     pub advice: Signal<AdvisorOutput>,
     pub alerts_timeline: Signal<Vec<ScheduledAlert>>,
+    pub daily_briefings: Signal<Vec<DailyBriefing>>,
+    pub alert_polish_note: Signal<Option<SharedString>>,
     pub sms_preview: Signal<SharedString>,
     pub sms_outbox: Signal<Vec<SmsOutboxEntry>>,
     pub notif_status: Signal<SharedString>,
@@ -208,13 +235,33 @@ pub struct AppStore {
     providers_config: Stored<ProvidersConfig>,
     next_id: Stored<u64>,
     scheduled_ios_ids: Stored<Vec<String>>,
+    scheduled_briefing_ids: Stored<Vec<String>>,
     running_fetch: Stored<Option<Spawned<()>>>,
     running_ai: Stored<Option<Spawned<()>>>,
+    running_alert_polish: Stored<Option<Spawned<()>>>,
     copilot_history: Stored<AgentConversation>,
+    pending_deeplink_asks: Stored<VecDeque<String>>,
+    copilot_generation: Stored<u64>,
 }
 
 pub fn app_store() -> AppStore {
     use_context::<AppStore>().expect("App root must provide AppStore")
+}
+
+fn default_ai_config(app_config: &AppConfig) -> AiConfig {
+    AiConfig {
+        protocol: match app_config.ai.protocol.as_str() {
+            "openai_chat" => AiProtocolKind::OpenAiChat,
+            "openai_responses" => AiProtocolKind::OpenAiResponses,
+            "anthropic" => AiProtocolKind::Anthropic,
+            "gemini" => AiProtocolKind::Gemini,
+            _ => AiProtocolKind::Offline,
+        },
+        base_url: app_config.ai.base_url.clone(),
+        api_key: app_config.ai.api_key.clone(),
+        model: app_config.ai.model.clone(),
+        timeout_secs: app_config.ai.timeout_secs,
+    }
 }
 
 impl AppStore {
@@ -261,23 +308,18 @@ impl AppStore {
             .map(|raw| WeatherProviderKind::parse(&raw))
             .unwrap_or_else(|| WeatherProviderKind::parse(&app_config.default_weather_provider));
 
-        let default_ai = AiConfig {
-            protocol: match app_config.ai.protocol.as_str() {
-                "openai_chat" => AiProtocolKind::OpenAiChat,
-                "openai_responses" => AiProtocolKind::OpenAiResponses,
-                "anthropic" => AiProtocolKind::Anthropic,
-                "gemini" => AiProtocolKind::Gemini,
-                _ => AiProtocolKind::Offline,
-            },
-            base_url: app_config.ai.base_url.clone(),
-            api_key: app_config.ai.api_key.clone(),
-            model: app_config.ai.model.clone(),
-            timeout_secs: app_config.ai.timeout_secs,
-        };
-        let initial_ai = store::load_ai_config().unwrap_or(default_ai);
+        let initial_ai = store::load_ai_config().unwrap_or_else(|| default_ai_config(&app_config));
 
-        let initial_forecast = store::load_forecast(&initial_site.id)
-            .unwrap_or_else(|| load_fixture_forecast(&initial_site));
+        let (initial_forecast, initial_source) = match store::load_forecast(&initial_site.id) {
+            Some(cached) => {
+                let source = ForecastSource::retained(&cached);
+                (cached, source)
+            }
+            None => (
+                load_fixture_forecast(&initial_site),
+                ForecastSource::Fixture,
+            ),
+        };
         let initial_bytes = serde_json::to_string(&initial_forecast)
             .map(|s| s.len())
             .unwrap_or(0);
@@ -303,7 +345,35 @@ impl AppStore {
         let initial_cache =
             cache::compute_cache_status(&initial_forecast, now_ms, app_config.stale_after_hours);
         let initial_advice = offline_advisor::explain_assessment(&initial_report, initial_locale);
-        let initial_alerts = alerts::generate_alert_timeline(&initial_report);
+        let initial_crew_size = 1;
+        let initial_alerts = alerts::generate_role_aware_alert_timeline(
+            &initial_report,
+            initial_locale,
+            initial_crew_size,
+        );
+        let initial_briefings = briefing::build_daily_briefing_schedule(
+            &initial_forecast,
+            &tasks_config,
+            &initial_task,
+            initial_role,
+            initial_locale,
+            initial_crew_size,
+            eval_opts,
+        );
+        let initial_briefing_ids: Vec<_> = if ios_notif::sync_daily_briefing_notifications(
+            &[],
+            &initial_briefings,
+            &initial_forecast.site.timezone,
+        )
+        .is_ok()
+        {
+            initial_briefings
+                .iter()
+                .map(|briefing| briefing.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let initial_sms = SharedString::from(sms::format_merged_alerts_sms(
             &initial_report,
             &initial_alerts,
@@ -333,11 +403,14 @@ impl AppStore {
             ai_config: signal(initial_ai),
             ai_test_status: signal(SharedString::from("")),
             forecast: signal(initial_forecast),
+            forecast_source: signal(initial_source),
             cache_bytes: signal(initial_bytes),
             cache_status: signal(initial_cache),
             report: signal(initial_report),
             advice: signal(initial_advice),
             alerts_timeline: signal(initial_alerts),
+            daily_briefings: signal(initial_briefings),
+            alert_polish_note: signal(None),
             sms_preview: signal(initial_sms),
             sms_outbox: signal(Vec::new()),
             notif_status: signal(SharedString::from("")),
@@ -350,9 +423,13 @@ impl AppStore {
             providers_config: stored(providers_config),
             next_id: stored(1),
             scheduled_ios_ids: stored(Vec::new()),
+            scheduled_briefing_ids: stored(initial_briefing_ids),
             running_fetch: stored(None),
             running_ai: stored(None),
+            running_alert_polish: stored(None),
             copilot_history: stored(AgentConversation::new()),
+            pending_deeplink_asks: stored(VecDeque::new()),
+            copilot_generation: stored(0),
         };
         set_locale(Locale::parse(initial_locale.as_str()));
         effect(move || {
@@ -465,6 +542,7 @@ impl AppStore {
         let clamped = crew_size.clamp(1, 6);
         if self.weekly_plan_crew_size.get_untracked() != clamped {
             self.weekly_plan_crew_size.set(clamped);
+            self.recompute();
         }
     }
 
@@ -486,7 +564,14 @@ impl AppStore {
             post_window_buffer_hours: self.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(self.app_config.with(|c| c.working_hours)),
         };
-        plan_week(&forecast, &manager_tasks, crew_size, start_date, 7, eval_opts)
+        plan_week(
+            &forecast,
+            &manager_tasks,
+            crew_size,
+            start_date,
+            7,
+            eval_opts,
+        )
     }
 
     pub fn select_task(&self, task: TaskId) {
@@ -502,10 +587,11 @@ impl AppStore {
         self.selected_hour_index.set(None);
         let site = self.current_site_untracked();
         if let Some(cached) = store::load_forecast(&site.id) {
-            self.apply_forecast(cached, false);
+            let source = ForecastSource::retained(&cached);
+            self.apply_forecast(cached, source, false);
         } else {
             let fallback = load_fixture_forecast(&site);
-            self.apply_forecast(fallback, false);
+            self.apply_forecast(fallback, ForecastSource::Fixture, false);
         }
         if !self.offline_mode.get_untracked()
             && self.weather_provider.get_untracked() != WeatherProviderKind::Fixture
@@ -601,6 +687,14 @@ impl AppStore {
     }
 
     pub fn toggle_offline(&self, offline: bool) {
+        if offline {
+            if let Some(previous) = self.running_fetch.replace(None) {
+                previous.cancel();
+            }
+            self.loading_forecast.set(false);
+            self.forecast_source
+                .set(self.forecast.with_untracked(ForecastSource::retained));
+        }
         self.offline_mode.set(offline);
         store::save_offline_mode(offline);
         self.status_notice.set(None);
@@ -614,10 +708,23 @@ impl AppStore {
     }
 
     pub fn update_ai_config(&self, config: AiConfig) {
-        self.ai_config.set(config.clone());
-        store::save_ai_config(&config);
-        self.ai_test_status.set(SharedString::from(""));
+        self.set_ai_config(config);
         self.refresh_ai_explanation();
+    }
+
+    pub fn set_ai_config(&self, config: AiConfig) {
+        store::save_ai_config(&config);
+        self.set_session_ai_config(config);
+    }
+
+    pub(crate) fn configured_ai(&self) -> AiConfig {
+        store::load_ai_config()
+            .unwrap_or_else(|| self.app_config.with(|app| default_ai_config(app)))
+    }
+
+    pub fn set_session_ai_config(&self, config: AiConfig) {
+        self.ai_config.set(config);
+        self.ai_test_status.set(SharedString::from(""));
     }
 
     pub fn update_mwe_config(&self, config: MyWeatherEnergyConfig) {
@@ -680,7 +787,12 @@ impl AppStore {
         };
         let report = evaluator::evaluate(&forecast, role, &spec, planned, eval_opts);
         let c_status = cache::compute_cache_status(&forecast, now_ms, stale_after);
-        let timeline = alerts::generate_alert_timeline(&report);
+        let crew_size = self.weekly_plan_crew_size.get_untracked().max(1);
+        let timeline = alerts::generate_role_aware_alert_timeline(&report, locale, crew_size);
+        let tasks = self.tasks_config.get_untracked();
+        let briefings = briefing::build_daily_briefing_schedule(
+            &forecast, &tasks, &task, role, locale, crew_size, eval_opts,
+        );
         let sms_text = SharedString::from(sms::format_merged_alerts_sms(&report, &timeline));
         let offline_advice = offline_advisor::explain_assessment(&report, locale);
 
@@ -695,18 +807,98 @@ impl AppStore {
             let next_ids = pre_armed.iter().map(|a| a.id.clone()).collect();
             self.scheduled_ios_ids.with(|v| *v = next_ids);
         }
+        let previous_briefing_ids = self.scheduled_briefing_ids.with(|ids| ids.clone());
+        if ios_notif::sync_daily_briefing_notifications(
+            &previous_briefing_ids,
+            &briefings,
+            &forecast.site.timezone,
+        )
+        .is_ok()
+        {
+            let next_ids = briefings
+                .iter()
+                .map(|briefing| briefing.id.clone())
+                .collect();
+            self.scheduled_briefing_ids.with(|ids| *ids = next_ids);
+        }
+        self.daily_briefings.set(briefings);
+        self.alert_polish_note.set(None);
 
         batch(|| {
             self.cache_status.set(c_status);
             self.report.set(report);
-            self.alerts_timeline.set(timeline);
+            self.alerts_timeline.set(timeline.clone());
             self.sms_preview.set(sms_text);
             self.advice.set(offline_advice);
         });
+        self.refresh_alert_polish(&timeline, role, locale, crew_size);
         self.refresh_ai_explanation();
     }
 
-    fn apply_forecast(&self, forecast: ForecastSeries, persist: bool) {
+    fn refresh_alert_polish(
+        &self,
+        timeline: &[ScheduledAlert],
+        role: Role,
+        locale: LocaleCode,
+        crew_size: usize,
+    ) {
+        if let Some(previous) = self.running_alert_polish.replace(None) {
+            previous.cancel();
+        }
+        let cfg = self.ai_config.get_untracked();
+        if self.offline_mode.get_untracked()
+            || cfg.protocol == AiProtocolKind::Offline
+            || timeline.is_empty()
+        {
+            return;
+        }
+        let Some(proto) = protocol_for(cfg.protocol) else {
+            return;
+        };
+        let first_alert = timeline[0].clone();
+        let copy = alerts::format_role_alert_copy(&first_alert, role, locale, crew_size);
+        let prompt = build_alert_polish_prompt(&copy, &first_alert, role, locale);
+        let Ok(request) = proto.build_request(&cfg, &prompt) else {
+            return;
+        };
+        let store = *self;
+        let timeout_secs = cfg.timeout_secs.max(1);
+        let task = spawn(async move {
+            let polished = net::execute_http_with_timeout(request, timeout_secs)
+                .await
+                .and_then(|response| {
+                    proto
+                        .parse_response(&response)
+                        .map_err(|error| error.to_string())
+                });
+            if let Ok(candidate) = polished {
+                let candidate = candidate.trim();
+                if !candidate.is_empty() && alert_polish_is_grounded(candidate, &copy, &first_alert)
+                {
+                    store
+                        .alert_polish_note
+                        .set(Some(candidate.to_owned().into()));
+                }
+            }
+        });
+        self.running_alert_polish.replace(Some(task));
+    }
+
+    pub fn using_cached_forecast(&self) -> bool {
+        self.forecast_source.get() == ForecastSource::Cached
+    }
+
+    pub fn forecast_source_label(&self) -> String {
+        match self.forecast_source.get() {
+            ForecastSource::Fixture => t!("header_source_fixture"),
+            ForecastSource::OpenMeteo => "Open-Meteo".into(),
+            ForecastSource::OpenMeteoFallback => t!("header_source_open_meteo_fallback"),
+            ForecastSource::MyWeatherEnergy => "MyWeather&Energy".into(),
+            ForecastSource::Cached => t!("header_source_cache"),
+        }
+    }
+
+    fn apply_forecast(&self, forecast: ForecastSeries, source: ForecastSource, persist: bool) {
         let bytes = if persist {
             store::save_forecast(&forecast.site.id, &forecast).unwrap_or_else(|_| {
                 serde_json::to_string(&forecast)
@@ -720,6 +912,7 @@ impl AppStore {
         };
         batch(|| {
             self.forecast.set(forecast);
+            self.forecast_source.set(source);
             self.cache_bytes.set(bytes);
         });
         self.recompute();
@@ -727,10 +920,22 @@ impl AppStore {
 
     pub fn refresh_forecast(&self) {
         let store = *self;
+        if let Some(prev) = store.running_fetch.replace(None) {
+            prev.cancel();
+        }
+        store.loading_forecast.set(false);
         if store.offline_mode.get_untracked() {
-            store.status_notice.set(Some(
-                "Offline mode: showing cached forecast (no network call)".into(),
-            ));
+            let source = store.forecast.with_untracked(ForecastSource::retained);
+            batch(|| {
+                store.forecast_source.set(source);
+                store
+                    .status_notice
+                    .set(Some(if source == ForecastSource::Fixture {
+                        t!("header_offline_demo").into()
+                    } else {
+                        t!("header_offline_cache").into()
+                    }));
+            });
             store.recompute();
             return;
         }
@@ -752,73 +957,24 @@ impl AppStore {
             let fixture = FixtureProvider;
             if let Ok(series) = fixture.parse_responses(&spec, &[], 0) {
                 store.status_notice.set(None);
-                store.apply_forecast(series, true);
+                store.apply_forecast(series, ForecastSource::Fixture, true);
             }
             return;
         }
 
-        if let Some(prev) = store.running_fetch.replace(None) {
-            prev.cancel();
-        }
         let mut providers_cfg = store.providers_config.with(|c| c.clone());
         providers_cfg.my_weather_energy = store.mwe_config.get_untracked();
         store.loading_forecast.set(true);
         store.status_notice.set(None);
 
         let task = spawn(async move {
-            let result: Result<ForecastSeries, String> = match kind {
-                WeatherProviderKind::OpenMeteo => {
-                    let provider = OpenMeteoProvider::new(providers_cfg.open_meteo);
-                    match provider.build_requests(&spec) {
-                        Ok(reqs) => {
-                            let raw = net::execute_batch(reqs).await;
-                            let mut responses = Vec::new();
-                            let mut first_err = None;
-                            for (idx, item) in raw.into_iter().enumerate() {
-                                match item {
-                                    Ok(resp) => responses.push(resp),
-                                    Err(err) if idx == 0 => {
-                                        first_err = Some(err);
-                                        break;
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                            if let Some(err) = first_err {
-                                Err(err)
-                            } else {
-                                provider
-                                    .parse_responses(&spec, &responses, now_ms)
-                                    .map_err(|e| e.to_string())
-                            }
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                WeatherProviderKind::MyWeatherEnergy => {
-                    let provider = MyWeatherEnergyProvider::new(providers_cfg.my_weather_energy);
-                    match provider.build_requests(&spec) {
-                        Ok(reqs) => {
-                            let raw = net::execute_batch(reqs).await;
-                            match raw.into_iter().next() {
-                                Some(Ok(resp)) => provider
-                                    .parse_responses(&spec, &[resp], now_ms)
-                                    .map_err(|e| e.to_string()),
-                                Some(Err(e)) => Err(e),
-                                None => Err("empty request batch".into()),
-                            }
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                WeatherProviderKind::Fixture => unreachable!(),
-            };
+            let result = fetch_forecast(kind, &providers_cfg, &spec, now_ms).await;
 
             store.loading_forecast.set(false);
             match result {
-                Ok(series) => {
+                Ok((series, source)) => {
                     store.status_notice.set(None);
-                    store.apply_forecast(series, true);
+                    store.apply_forecast(series, source, true);
                     let report = store.report.get_untracked();
                     if report.action != Action::Go || report.risk_level != RiskLevel::Low {
                         let _ = show_notification(Notification::new(
@@ -829,10 +985,12 @@ impl AppStore {
                         .await;
                     }
                 }
-                Err(err) => {
-                    store.status_notice.set(Some(
-                        format!("Network unavailable ({err}); using cached forecast").into(),
-                    ));
+                Err(error) => {
+                    let source = store.forecast.with_untracked(ForecastSource::retained);
+                    batch(|| {
+                        store.forecast_source.set(source);
+                        store.status_notice.set(Some(error.notice(source)));
+                    });
                 }
             }
         });
@@ -967,6 +1125,65 @@ impl AppStore {
         self.ask_what_if_freeform(question);
     }
 
+    pub fn ask_weekly_plan_why(&self) {
+        if self.role.get_untracked() != Role::SiteManager {
+            self.select_role(Role::SiteManager);
+        } else if !self.windows_range_7d.get_untracked() {
+            self.set_windows_range_7d(true);
+        }
+        self.active_tab.set(2);
+        let site = self.current_site_untracked().name;
+        let crews = self.weekly_plan_crew_size.get_untracked();
+        let question = match (self.locale.get_untracked(), crews) {
+            (LocaleCode::En, 1) => format!("Explain this week's plan for {site} with 1 crew."),
+            (LocaleCode::En, _) => {
+                format!("Explain this week's plan for {site} with {crews} crews.")
+            }
+            (LocaleCode::De, 1) => format!("Erkläre den Wochenplan für {site} mit 1 Team."),
+            (LocaleCode::De, _) => {
+                format!("Erkläre den Wochenplan für {site} mit {crews} Teams.")
+            }
+            (LocaleCode::Es, 1) => format!("Explica el plan semanal para {site} con 1 equipo."),
+            (LocaleCode::Es, _) => {
+                format!("Explica el plan semanal para {site} con {crews} equipos.")
+            }
+        };
+        self.ask_what_if_freeform(question);
+    }
+
+    pub fn reset_copilot_conversation(&self) {
+        self.copilot_generation.with(|generation| *generation += 1);
+        self.chat_messages.set(Vec::new());
+        self.copilot_history
+            .with(|history| *history = AgentConversation::new());
+        self.pending_deeplink_asks.with(|pending| pending.clear());
+        self.loading_ai.set(false);
+    }
+
+    pub fn ask_deeplink_questions(&self, questions: Vec<String>) {
+        self.pending_deeplink_asks.with(|pending| {
+            pending.extend(
+                questions
+                    .into_iter()
+                    .map(|question| question.trim().to_owned())
+                    .filter(|question| !question.is_empty()),
+            );
+        });
+        self.run_next_deeplink_question();
+    }
+
+    fn run_next_deeplink_question(&self) {
+        if self.loading_ai.get_untracked() {
+            return;
+        }
+        let next = self
+            .pending_deeplink_asks
+            .with(|pending| pending.pop_front());
+        if let Some(question) = next {
+            self.ask_what_if_freeform(question);
+        }
+    }
+
     fn build_forecasts_map(&self) -> BTreeMap<String, ForecastSeries> {
         let mut map = BTreeMap::new();
         let current_forecast = self.forecast.get_untracked();
@@ -976,8 +1193,8 @@ impl AppStore {
             if map.contains_key(&site.id) {
                 continue;
             }
-            let series = store::load_forecast(&site.id)
-                .unwrap_or_else(|| load_fixture_forecast(&site));
+            let series =
+                store::load_forecast(&site.id).unwrap_or_else(|| load_fixture_forecast(&site));
             map.insert(site.id.clone(), series);
         }
         map
@@ -1028,9 +1245,13 @@ impl AppStore {
             .into_iter()
             .collect();
         let history_snapshot = store.copilot_history.with(|history| history.clone());
+        let generation = store.copilot_generation.with(|generation| *generation);
 
         let recorded_question = trimmed.clone();
         let deliver_reply = move |reply: CopilotReply, is_degraded_from_cloud: bool| {
+            if store.copilot_generation.with(|current| *current) != generation {
+                return;
+            }
             store.copilot_history.with(|history| {
                 history.record_turn(ConversationTurn {
                     user_question: recorded_question.clone(),
@@ -1093,11 +1314,13 @@ impl AppStore {
         if store.offline_mode.get_untracked() || cfg.protocol == AiProtocolKind::Offline {
             let reply = run_offline();
             deliver_reply(reply, false);
+            store.run_next_deeplink_question();
             return;
         }
         let Some(proto) = protocol_for(cfg.protocol) else {
             let reply = run_offline();
             deliver_reply(reply, false);
+            store.run_next_deeplink_question();
             return;
         };
 
@@ -1171,9 +1394,7 @@ impl AppStore {
                             net::execute_http_with_timeout(http_req, cfg.timeout_secs.max(1))
                                 .await
                                 .and_then(|resp| {
-                                    proto
-                                        .parse_tool_response(&resp)
-                                        .map_err(|e| e.to_string())
+                                    proto.parse_tool_response(&resp).map_err(|e| e.to_string())
                                 });
                         match parsed {
                             Ok(model_turn) => {
@@ -1238,8 +1459,11 @@ impl AppStore {
                     }
                 }
             };
-            store.loading_ai.set(false);
-            deliver_reply(final_reply, true);
+            if store.copilot_generation.with(|current| *current) == generation {
+                store.loading_ai.set(false);
+                deliver_reply(final_reply, true);
+            }
+            store.run_next_deeplink_question();
         });
     }
 
@@ -1359,12 +1583,7 @@ impl AppStore {
                                 });
                             });
                             store.push_chat_with_tools(
-                                false,
-                                text,
-                                source,
-                                verdict,
-                                chip_cards,
-                                None,
+                                false, text, source, verdict, chip_cards, None,
                             );
                         });
                         return;
@@ -1492,6 +1711,191 @@ impl Default for AppStore {
     }
 }
 
+// Keep only safe error categories: transport messages, payloads and configuration
+// details may contain credentials and must never become user-facing notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForecastFetchError {
+    NetworkOffline,
+    ConnectionFailed,
+    HttpStatus(u16),
+    Parse,
+    Configuration,
+}
+
+impl From<ProviderError> for ForecastFetchError {
+    fn from(error: ProviderError) -> Self {
+        match error {
+            ProviderError::HttpStatus { status, .. } => Self::HttpStatus(status),
+            ProviderError::Parse(_) => Self::Parse,
+            ProviderError::Config(_) | ProviderError::Unavailable(_) => Self::Configuration,
+        }
+    }
+}
+
+impl ForecastFetchError {
+    fn notice(self, source: ForecastSource) -> SharedString {
+        let demo = source == ForecastSource::Fixture;
+        match (self, demo) {
+            (Self::NetworkOffline, true) => t!("header_update_network_demo"),
+            (Self::NetworkOffline, false) => t!("header_update_network_cache"),
+            (Self::ConnectionFailed, true) => t!("header_update_unreachable_demo"),
+            (Self::ConnectionFailed, false) => t!("header_update_unreachable_cache"),
+            (Self::HttpStatus(status), true) => {
+                t!("header_update_http_demo", status = status.to_string())
+            }
+            (Self::HttpStatus(status), false) => {
+                t!("header_update_http_cache", status = status.to_string())
+            }
+            (Self::Parse, true) => t!("header_update_parse_demo"),
+            (Self::Parse, false) => t!("header_update_parse_cache"),
+            (Self::Configuration, true) => t!("header_update_config_demo"),
+            (Self::Configuration, false) => t!("header_update_config_cache"),
+        }
+        .into()
+    }
+}
+
+async fn fetch_forecast(
+    kind: WeatherProviderKind,
+    config: &ProvidersConfig,
+    spec: &WeatherFetchSpec,
+    now_ms: i64,
+) -> Result<(ForecastSeries, ForecastSource), ForecastFetchError> {
+    let primary_error = match kind {
+        WeatherProviderKind::Fixture => {
+            return FixtureProvider
+                .parse_responses(spec, &[], 0)
+                .map(|series| (series, ForecastSource::Fixture))
+                .map_err(ForecastFetchError::from);
+        }
+        WeatherProviderKind::MyWeatherEnergy => {
+            let primary = MyWeatherEnergyProvider::new(config.my_weather_energy.clone());
+            match fetch_provider(&primary, spec, now_ms).await {
+                Ok(series) => return Ok((series, ForecastSource::MyWeatherEnergy)),
+                Err(error) => Some(error),
+            }
+        }
+        WeatherProviderKind::OpenMeteo => None,
+    };
+    let provider = OpenMeteoProvider::new(config.open_meteo.clone());
+    let series = fetch_provider(&provider, spec, now_ms)
+        .await
+        .map_err(|error| merge_fetch_errors(primary_error, error))?;
+    let source = if kind == WeatherProviderKind::MyWeatherEnergy {
+        ForecastSource::OpenMeteoFallback
+    } else {
+        ForecastSource::OpenMeteo
+    };
+    Ok((series, source))
+}
+
+async fn fetch_provider(
+    provider: &impl WeatherProvider,
+    spec: &WeatherFetchSpec,
+    now_ms: i64,
+) -> Result<ForecastSeries, ForecastFetchError> {
+    let requests = provider
+        .build_requests(spec)
+        .map_err(|_| ForecastFetchError::Configuration)?;
+    let mut results = net::execute_batch(requests).await.into_iter();
+    let primary = results.next().ok_or(ForecastFetchError::Configuration)?;
+    let optional: Vec<_> = results.collect();
+    let primary = match primary {
+        Ok(response) => response,
+        Err(primary_error) => {
+            // An optional HTTP response proves reachability, but cannot
+            // replace the missing primary forecast data.
+            if let Some(response) = optional.iter().find_map(|result| result.as_ref().ok()) {
+                return Err(if response.is_success() {
+                    ForecastFetchError::ConnectionFailed
+                } else {
+                    ForecastFetchError::HttpStatus(response.status)
+                });
+            }
+            return Err(classify_transport_errors(
+                std::iter::once(primary_error.as_str()).chain(
+                    optional
+                        .iter()
+                        .filter_map(|result| result.as_ref().err().map(String::as_str)),
+                ),
+            ));
+        }
+    };
+    let mut responses = vec![primary];
+    // Open-Meteo's second request is optional ICON-D2 lightning data.
+    responses.extend(optional.into_iter().filter_map(Result::ok));
+    provider
+        .parse_responses(spec, &responses, now_ms)
+        .map_err(ForecastFetchError::from)
+}
+
+fn merge_fetch_errors(
+    primary: Option<ForecastFetchError>,
+    fallback: ForecastFetchError,
+) -> ForecastFetchError {
+    match (primary, fallback) {
+        (_, ForecastFetchError::HttpStatus(_) | ForecastFetchError::Parse) => fallback,
+        (Some(primary @ (ForecastFetchError::HttpStatus(_) | ForecastFetchError::Parse)), _) => {
+            primary
+        }
+        (Some(ForecastFetchError::ConnectionFailed), _)
+        | (_, ForecastFetchError::ConnectionFailed) => ForecastFetchError::ConnectionFailed,
+        (Some(ForecastFetchError::NetworkOffline), _) | (_, ForecastFetchError::NetworkOffline) => {
+            ForecastFetchError::NetworkOffline
+        }
+        (_, fallback) => fallback,
+    }
+}
+
+fn classify_transport_errors<'a>(errors: impl IntoIterator<Item = &'a str>) -> ForecastFetchError {
+    let mut saw_error = false;
+    for error in errors {
+        saw_error = true;
+        if classify_transport_error(error) == ForecastFetchError::ConnectionFailed {
+            return ForecastFetchError::ConnectionFailed;
+        }
+    }
+    if saw_error {
+        ForecastFetchError::NetworkOffline
+    } else {
+        ForecastFetchError::Configuration
+    }
+}
+
+fn classify_transport_error(error: &str) -> ForecastFetchError {
+    let error = error.to_ascii_lowercase();
+    const EXCLUSIONS: &[&str] = &[
+        "tls",
+        "ssl",
+        "certificate",
+        "connection refused",
+        "econnrefused",
+        "timed out",
+        "timeout",
+        "dns",
+        "access_denied",
+        "invalid url",
+    ];
+    const OFFLINE_MARKERS: &[&str] = &[
+        "not connected to the internet",
+        "internet connection appears to be offline",
+        "network is unreachable",
+        "enetunreach",
+        "network connection was lost",
+        "data not allowed",
+        "network offline",
+        "no network",
+    ];
+
+    if EXCLUSIONS.iter().any(|marker| error.contains(marker)) {
+        return ForecastFetchError::ConnectionFailed;
+    }
+    if OFFLINE_MARKERS.iter().any(|marker| error.contains(marker)) {
+        return ForecastFetchError::NetworkOffline;
+    }
+    ForecastFetchError::ConnectionFailed
+}
+
 fn load_fixture_forecast(site: &Site) -> ForecastSeries {
     let spec = WeatherFetchSpec {
         site: site.clone(),
@@ -1562,5 +1966,178 @@ fn to_provider_message(message: &CopilotMessage) -> ProviderAgentMessage {
             name: name.clone(),
             content: content.clone(),
         },
+    }
+}
+
+fn alert_polish_is_grounded(
+    candidate: &str,
+    copy: &alerts::RoleAlertCopy,
+    alert: &ScheduledAlert,
+) -> bool {
+    let grounded_facts = format!(
+        "{} {} {} {} {}",
+        copy.headline, copy.detail, copy.action_line, alert.headline, alert.detail
+    );
+    let record = CopilotToolRecord {
+        id: "alert_facts".to_owned(),
+        tool_name: "alert_facts".to_owned(),
+        arguments: serde_json::Value::Null,
+        title: grounded_facts.clone(),
+        summary: grounded_facts,
+        verdict: (alert.severity == AlertSeverity::Critical).then_some(Action::NoGo),
+        ok: true,
+        data: serde_json::Value::Null,
+    };
+    if validate_grounding(candidate, &[record]).is_err() {
+        return false;
+    }
+    alert.severity != AlertSeverity::Critical || critical_alert_copy_is_preserved(candidate, copy)
+}
+
+fn critical_alert_copy_is_preserved(candidate: &str, copy: &alerts::RoleAlertCopy) -> bool {
+    let text = candidate.to_lowercase();
+    let has_directive = match (copy.headline.as_str(), copy.action_line.as_str()) {
+        (headline, _) if headline.contains("Descend immediately") => text.contains("descend"),
+        (headline, _) if headline.contains("Sofort absteigen") => text.contains("absteig"),
+        (headline, _) if headline.contains("Desciende de inmediato") => text.contains("desciend"),
+        (headline, _) if headline.starts_with("Reschedule ") => ["reschedule", "safety"]
+            .iter()
+            .all(|term| text.contains(term)),
+        (headline, _) if headline.contains("verschieben") => {
+            text.contains("verschieb") && text.contains("sicher")
+        }
+        (headline, _) if headline.starts_with("Reprogramar ") => {
+            text.contains("reprogram") && text.contains("salvo")
+        }
+        (_, action_line) => text.contains(&action_line.to_lowercase()),
+    };
+    if !has_directive {
+        return false;
+    }
+    ![
+        "safe to proceed",
+        "continue work",
+        "continue working",
+        "go ahead",
+        "resume work",
+        "all clear",
+        "sicher weiterarbeiten",
+        "weiterarbeiten",
+        "freigegeben",
+        "todo despejado",
+        "seguro continuar",
+        "continuar trabajando",
+        "reanuda el trabajo",
+    ]
+    .iter()
+    .any(|contradiction| text.contains(contradiction))
+}
+
+#[cfg(test)]
+mod forecast_fetch_error_tests {
+    use super::{
+        ForecastFetchError, classify_transport_error, classify_transport_errors, merge_fetch_errors,
+    };
+    use hackstem_providers::ProviderError;
+
+    #[test]
+    fn upstream_errors_keep_their_category_and_discard_private_details() {
+        for (error, expected) in [
+            (
+                ProviderError::Config("private configuration detail".into()),
+                ForecastFetchError::Configuration,
+            ),
+            (
+                ProviderError::Parse("private payload detail".into()),
+                ForecastFetchError::Parse,
+            ),
+            (
+                ProviderError::Unavailable("private provider detail".into()),
+                ForecastFetchError::Configuration,
+            ),
+            (
+                ProviderError::HttpStatus {
+                    status: 401,
+                    body: "private response detail".into(),
+                },
+                ForecastFetchError::HttpStatus(401),
+            ),
+        ] {
+            let classified = ForecastFetchError::from(error);
+            assert_eq!(classified, expected);
+            assert!(!format!("{classified:?}").contains("private"));
+        }
+    }
+
+    #[test]
+    fn transport_classification_only_calls_explicit_device_offline_errors_network_offline() {
+        for error in [
+            "not connected to the internet",
+            "The Internet connection appears to be offline",
+            "network is unreachable",
+            "ENETUNREACH",
+            "network connection was lost",
+            "data not allowed",
+            "network offline",
+            "no network",
+        ] {
+            assert_eq!(
+                classify_transport_error(error),
+                ForecastFetchError::NetworkOffline,
+                "{error}"
+            );
+        }
+
+        for error in [
+            "connection refused",
+            "ECONNREFUSED",
+            "TLS handshake failed",
+            "SSL error",
+            "certificate expired",
+            "request timed out",
+            "timeout",
+            "DNS lookup failed",
+            "access_denied",
+            "invalid URL",
+            "unexpected socket error",
+            "EHOSTUNREACH",
+            "no route to host",
+            "TLS failed: network is unreachable",
+        ] {
+            assert_eq!(
+                classify_transport_error(error),
+                ForecastFetchError::ConnectionFailed,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_service_or_host_response_evidence_rules_out_network_offline() {
+        assert_eq!(
+            classify_transport_errors(["network is unreachable", "connection refused",]),
+            ForecastFetchError::ConnectionFailed
+        );
+        assert_eq!(
+            merge_fetch_errors(
+                Some(ForecastFetchError::ConnectionFailed),
+                ForecastFetchError::NetworkOffline,
+            ),
+            ForecastFetchError::ConnectionFailed
+        );
+        assert_eq!(
+            merge_fetch_errors(
+                Some(ForecastFetchError::Configuration),
+                ForecastFetchError::ConnectionFailed,
+            ),
+            ForecastFetchError::ConnectionFailed
+        );
+        assert_eq!(
+            merge_fetch_errors(
+                Some(ForecastFetchError::Configuration),
+                ForecastFetchError::NetworkOffline,
+            ),
+            ForecastFetchError::NetworkOffline
+        );
     }
 }

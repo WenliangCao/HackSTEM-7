@@ -12,10 +12,10 @@ use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
-    chip_button, empty_state, grouped_card, list_divider, section_title, segmented_container,
-    segmented_option, status_badge,
+    empty_state, grouped_card, list_divider, section_title, segmented_container, segmented_option,
+    single_choice_chip, single_choice_group, status_badge,
 };
-use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
+use crate::ui::icons::{Icon, dynamic_icon_tile, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
 use crate::ui::theme::{
     brand_tone, caution_tone, go_tone, metric_tone, neutral_tone, nogo_tone, text_subtle,
@@ -51,7 +51,7 @@ pub fn windows_view() -> impl IntoElement {
                 .p_4()
                 .gap_4()
                 .child(
-                    segmented_container()
+                    segmented_container(move || Some(t!("windows_range").into()))
                         .test_id("windows-range-segmented")
                         .child(segmented_option(
                             move || t!("windows_seg_24h"),
@@ -312,14 +312,18 @@ fn hour_row(
                     .text_color(move || theme().foreground)
                     .tabular_nums(),
                 )
-                .child(
-                    view()
-                        .w(px(4.0))
-                        .h(px(28.0))
-                        .rounded(px(2.0))
-                        .flex_shrink_0()
-                        .bg(move || metric_tone(status()).bar),
-                )
+                .child(dynamic_icon_tile(
+                    move || match status() {
+                        MetricStatus::Ok => Icon::CircleCheck,
+                        MetricStatus::Warn => Icon::TriangleAlert,
+                        MetricStatus::Exceeded => Icon::OctagonX,
+                    },
+                    16.0,
+                    30.0,
+                    9.0,
+                    move || metric_tone(status()).surface,
+                    move || metric_tone(status()).on_surface,
+                ))
                 .child(
                     view()
                         .flex_1()
@@ -787,18 +791,25 @@ fn weekly_plan_card(
                                 .child(
                                     text(move || {
                                         plan.with(|plan| {
-                                            t!(
-                                                "weekly_plan_summary",
-                                                scheduled = plan.scheduled.len(),
-                                                crews = plan.crew_size
-                                            )
+                                            if plan.crew_size == 1 {
+                                                t!(
+                                                    "weekly_plan_summary_single",
+                                                    scheduled = plan.scheduled.len()
+                                                )
+                                            } else {
+                                                t!(
+                                                    "weekly_plan_summary_plural",
+                                                    scheduled = plan.scheduled.len(),
+                                                    crews = plan.crew_size
+                                                )
+                                            }
                                         })
                                     })
                                     .text_size(px(12.0))
                                     .text_color(move || theme().muted_foreground),
                                 ),
                         )
-                        .child(weekly_plan_why_button(store, plan)),
+                        .child(weekly_plan_why_button(store)),
                 )
                 .child(weekly_plan_crew_selector(store))
                 .child(when(
@@ -822,10 +833,7 @@ fn weekly_plan_card(
         )
 }
 
-fn weekly_plan_why_button(
-    store: AppStore,
-    plan: Memo<hackstem_core::planner::WeeklyPlan>,
-) -> ButtonElement {
+fn weekly_plan_why_button(store: AppStore) -> ButtonElement {
     button()
         .test_id("weekly-plan-why-btn")
         .min_h(px(44.0))
@@ -842,18 +850,7 @@ fn weekly_plan_why_button(
         .when(!reduce_motion(), |el| el.active(|style| style.opacity(0.8)))
         .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
         .on_press(move || {
-            let site = store.current_site().name;
-            let (crews, locale) = plan.with(|plan| (plan.crew_size, store.locale.get()));
-            let template = localized(
-                locale,
-                "Explain this week's plan for {site} with {crews} crew(s).",
-                "Erkläre den Wochenplan für {site} mit {crews} Team(s).",
-                "Explica el plan semanal para {site} con {crews} equipo(s).",
-            );
-            let question = template
-                .replace("{site}", &site)
-                .replace("{crews}", &crews.to_string());
-            store.ask_copilot_from_view(question);
+            store.ask_weekly_plan_why();
         })
         .child(icon_view(Icon::Sparkles, 14.0, move || theme().primary))
         .child(
@@ -877,22 +874,27 @@ fn weekly_plan_crew_selector(store: AppStore) -> impl IntoElement {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground),
         )
-        .child(weekly_plan_crew_button(store, 1, "weekly-plan-crew-1"))
-        .child(weekly_plan_crew_button(store, 2, "weekly-plan-crew-2"))
-        .child(weekly_plan_crew_button(store, 3, "weekly-plan-crew-3"))
+        .child(
+            single_choice_group(move || Some(t!("weekly_plan_crews").into()))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(weekly_plan_crew_button(store, 1, "weekly-plan-crew-1"))
+                .child(weekly_plan_crew_button(store, 2, "weekly-plan-crew-2"))
+                .child(weekly_plan_crew_button(store, 3, "weekly-plan-crew-3")),
+        )
 }
 
 fn weekly_plan_crew_button(
     store: AppStore,
     crew_count: usize,
     test_id: &'static str,
-) -> ButtonElement {
+) -> impl IntoElement {
     let selected = move || store.weekly_plan_crew_size.get() == crew_count;
-    chip_button(crew_count.to_string(), selected, move || {
+    single_choice_chip(crew_count.to_string(), selected, move || {
         store.set_weekly_plan_crew_size(crew_count);
     })
     .test_id(test_id)
-    .selected(selected)
     .min_w(px(36.0))
     .px_2()
 }

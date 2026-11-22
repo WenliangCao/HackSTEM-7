@@ -122,8 +122,7 @@ impl Serialize for TaskId {
 impl<'de> Deserialize<'de> for TaskId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        Self::from_slug(&raw)
-            .ok_or_else(|| serde::de::Error::custom("task id must not be empty"))
+        Self::from_slug(&raw).ok_or_else(|| serde::de::Error::custom("task id must not be empty"))
     }
 }
 

@@ -2,12 +2,13 @@ use hackstem_core::Site;
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
 
-use crate::state::{AppStore, app_store};
+use crate::state::{AppStore, ForecastSource, app_store};
 use crate::ui::controls::{
     ButtonVariant, app_button, grouped_card, list_divider, section_title, sheet_grabber,
     styled_input,
 };
 use crate::ui::icons::{Icon, icon_view};
+use crate::ui::motion::{FAST_MS, enter_fade_down};
 use crate::ui::theme::{go_tone, scrim_color, text_subtle};
 
 pub fn top_bar() -> impl IntoElement {
@@ -52,7 +53,17 @@ pub fn top_bar() -> impl IntoElement {
 fn site_picker_button(store: AppStore) -> impl IntoElement {
     button()
         .test_id("site-picker-btn")
-        .accessibility_label(move || Some(store.current_site().name.into()))
+        .accessibility_label(move || {
+            Some(
+                format!(
+                    "{} · {} · {}",
+                    store.current_site().name,
+                    store.forecast_source_label(),
+                    forecast_update_summary(store),
+                )
+                .into(),
+            )
+        })
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(44.0))
@@ -80,6 +91,17 @@ fn site_picker_button(store: AppStore) -> impl IntoElement {
                     theme().muted_foreground
                 })),
         )
+        .child(dynamic(move || {
+            text(store.forecast_source_label())
+                .test_id("forecast-source-label")
+                .text_xs()
+                .min_w(px(0.0))
+                .truncate()
+                .text_color(|| theme().muted_foreground)
+                .when(!reduce_motion(), |label| {
+                    label.bind_motion(&enter_fade_up(FAST_MS))
+                })
+        }))
         .child(
             view()
                 .flex_row()
@@ -90,8 +112,13 @@ fn site_picker_button(store: AppStore) -> impl IntoElement {
                         .size(px(7.0))
                         .flex_shrink_0()
                         .rounded_full()
+                        .when(!reduce_motion(), |dot| {
+                            dot.transition_colors().duration(FAST_MS)
+                        })
                         .bg(move || {
-                            if store.offline_mode.get() {
+                            if store.using_cached_forecast()
+                                || store.forecast_source.get() == ForecastSource::Fixture
+                            {
                                 text_subtle()
                             } else {
                                 go_tone().solid
@@ -99,25 +126,46 @@ fn site_picker_button(store: AppStore) -> impl IntoElement {
                         }),
                 )
                 .child(
-                    text(move || {
-                        let time = store.updated_at_label();
-                        if store.offline_mode.get() {
-                            t!("header_offline_data", time = time)
-                        } else {
-                            t!("header_online_updated", time = time)
-                        }
-                    })
-                    .min_w(px(0.0))
-                    .text_size(px(13.0))
-                    .text_color(|| theme().muted_foreground)
-                    .tabular_nums(),
+                    text(move || forecast_update_summary(store))
+                        .min_w(px(0.0))
+                        .text_size(px(13.0))
+                        .text_color(|| theme().muted_foreground)
+                        .tabular_nums(),
                 ),
         )
+}
+
+fn forecast_update_summary(store: AppStore) -> String {
+    let time = store.updated_at_label();
+    if store.offline_mode.get() || store.using_cached_forecast() {
+        t!("header_offline_data", time = time)
+    } else if store.forecast_source.get() == ForecastSource::Fixture {
+        t!("header_demo_data", time = time)
+    } else {
+        t!("header_online_updated", time = time)
+    }
+}
+
+fn enter_fade_up(duration_ms: f32) -> Motion {
+    motion().entering(
+        MotionSpec::new(KeyframeTiming::new(duration_ms))
+            .values(MotionChannel::Opacity, [0.0, 1.0])
+            .track(
+                MotionChannel::TranslateY,
+                [
+                    Keyframe::at(0.0, 8.0).ease(Easing::EaseOut),
+                    Keyframe::at(1.0, 0.0),
+                ],
+            ),
+    )
 }
 
 fn offline_banner(store: AppStore) -> impl IntoElement {
     view()
         .test_id("offline-banner")
+        .when(!reduce_motion(), |banner| {
+            banner.bind_motion(&enter_fade_down())
+        })
         .flex_row()
         .items_center()
         .gap(px(10.0))
@@ -130,6 +178,9 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
         .child(icon_view(Icon::CloudOff, 16.0, || theme().muted_foreground))
         .child(
             text(move || {
+                if store.forecast_source.get() == ForecastSource::Fixture {
+                    return t!("header_offline_demo");
+                }
                 let hours = store
                     .cache_status
                     .with(|cache| cache.remaining_horizon_hours);

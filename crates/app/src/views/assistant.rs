@@ -1,42 +1,68 @@
-use hackstem_core::{Action, LocaleCode, TaskId, WhatIfIntentKind};
+use std::collections::BTreeSet;
+
+use hackstem_core::{LocaleCode, TaskId};
 use hackstem_providers::AiProtocolKind;
-use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use crate::state::{ChatMessage, ToolCardEntry, ai_protocol_display_name, app_store};
-use crate::ui::controls::{chip_button, empty_state, styled_input};
-use crate::ui::icons::{Icon, dynamic_icon_view, icon_view};
-use crate::ui::motion::{FAST_MS, PRESS_SCALE, enter_fade_up};
-use crate::ui::theme::{
-    action_tone, brand_tone, caution_tone, go_tone, primary_button_bg, primary_button_fg,
-    text_subtle,
+use crate::state::{ChatMessage, ai_protocol_display_name, app_store};
+use crate::ui::controls::{
+    assistant_context_caption, assistant_empty_state, assistant_fallback_notice, assistant_loading,
+    assistant_reply_header, assistant_title, chat_markdown, composer_bar, composer_input,
+    composer_send_button, prompt_button, prompt_chip_button, tool_disclosure_card,
+    user_message_bubble,
 };
+use crate::ui::icons::Icon;
+use crate::ui::motion::enter_fade_up;
+use crate::ui::theme::{action_tone, neutral_tone};
 
 pub fn assistant_view() -> impl IntoElement {
     let store = app_store();
+    let conversation_ref = element_ref();
+    let following = signal(true);
+    let dragging = stored(false);
+    let shown_message_ids: Stored<BTreeSet<u64>> = stored(BTreeSet::new());
+    let expanded_tools = signal(BTreeSet::<(u64, String)>::new());
+    let scroll_to_latest = move || {
+        following.set(true);
+        conversation_ref.scroll_to_end(!reduce_motion());
+    };
+    effect(move || {
+        let has_messages = store.chat_messages.with(|messages| !messages.is_empty());
+        let loading = store.loading_ai.get();
+        if following.get() && (has_messages || loading) {
+            let animated = !reduce_motion();
+            spawn(async move {
+                timer(std::time::Duration::from_millis(100)).await;
+                if following.get() {
+                    conversation_ref.scroll_to_end(animated);
+                }
+            });
+        }
+    });
     let draft = signal(String::new());
     let submit = move || {
         let question = draft.get_untracked().trim().to_owned();
         if question.is_empty() || store.loading_ai.get_untracked() {
             return;
         }
+        scroll_to_latest();
         store.ask_what_if_freeform(question);
         draft.set(String::new());
     };
-    let quick_action = move |key: &'static str, id: &'static str, intent| {
-        chip_button(
-            move || t!(key),
-            || false,
-            move || {
-                if !store.loading_ai.get_untracked() {
-                    store.ask_what_if_chip(intent, t!(key));
-                }
-            },
-        )
-        .test_id(id)
-        .accessibility_label(move || Some(t!(key).into()))
-        .disabled_style(|style| style.opacity(0.5))
-        .disabled(move || store.loading_ai.get())
+    let quick_action = move |key: &'static str, id: &'static str, compact: bool| {
+        let label = move || t!(key).into();
+        let disabled = move || store.loading_ai.get();
+        let on_press = move || {
+            if !store.loading_ai.get_untracked() {
+                scroll_to_latest();
+                store.ask_what_if_freeform(t!(key));
+            }
+        };
+        if compact {
+            prompt_chip_button(label, id, disabled, on_press)
+        } else {
+            prompt_button(label, id, disabled, on_press)
+        }
     };
 
     view()
@@ -44,144 +70,152 @@ pub fn assistant_view() -> impl IntoElement {
         .min_h(px(0.0))
         .gap_3()
         .p_4()
+        .child(assistant_title(move || {
+            SharedString::from(t!("assistant_title"))
+        }))
+        .child(assistant_context_caption(move || {
+            let locale = store.locale.get();
+            let task = store.task_id.get();
+            let task_name = short_task_label(&task, &store.task_spec(&task).name, locale);
+            let source = store.ai_config.with(|config| {
+                if store.offline_mode.get() || config.protocol == AiProtocolKind::Offline {
+                    ai_protocol_display_name(AiProtocolKind::Offline, locale).to_owned()
+                } else if config.model.trim().is_empty() {
+                    ai_protocol_display_name(config.protocol, locale).to_owned()
+                } else {
+                    config.model.trim().to_owned()
+                }
+            });
+            SharedString::from(format!(
+                "{} · {task_name} · {source}",
+                store.current_site().name
+            ))
+        }))
         .child(
-            text(move || t!("assistant_title"))
-                .text_lg()
-                .font_weight(FontWeight::BOLD),
-        )
-        .child(
-            text(move || {
-                let locale = store.locale.get();
-                let task = store.task_id.get();
-                let task_name = short_task_label(&task, &store.task_spec(&task).name, locale);
-                let source = store.ai_config.with(|config| {
-                    if store.offline_mode.get() || config.protocol == AiProtocolKind::Offline {
-                        ai_protocol_display_name(AiProtocolKind::Offline, locale).to_owned()
-                    } else if config.model.trim().is_empty() {
-                        ai_protocol_display_name(config.protocol, locale).to_owned()
-                    } else {
-                        config.model.trim().to_owned()
-                    }
-                });
-                format!("{} · {task_name} · {source}", store.current_site().name)
+            virtual_list(
+                move || store.chat_messages.with(Vec::len),
+                move |at| {
+                    let message = computed(move || {
+                        store
+                            .chat_messages
+                            .with(|messages| messages.get(at.index()).cloned())
+                    });
+                    let message_id =
+                        computed(move || message.with(|message| message.as_ref().map(|m| m.id)));
+                    dynamic(move || {
+                        let message_id = message_id.get()?;
+                        let first_appearance = shown_message_ids.with(|ids| ids.insert(message_id));
+                        Some(untracked(|| {
+                            message_bubble(message, message_id, expanded_tools, first_appearance)
+                        }))
+                    })
+                },
+            )
+            .keys(move || {
+                store.chat_messages.with(|messages| {
+                    messages
+                        .iter()
+                        .map(|message| message.id)
+                        .collect::<Vec<_>>()
+                })
             })
-            .test_id("assistant-context-caption")
-            .truncate()
-            .text_size(px(13.0))
-            .text_color(move || theme().muted_foreground),
+            .estimated_item_size(px(140.0))
+            .row_gap(px(12.0))
+            .empty(assistant_empty_state(move || {
+                SharedString::from(t!("assistant_empty"))
+            }))
+            .footer(when(
+                move || store.loading_ai.get(),
+                || assistant_loading(move || SharedString::from(t!("assistant_evaluating"))),
+            ))
+            .flex_1()
+            .min_h(px(0.0))
+            .follow_end(px(40.0))
+            .event_throttle(100.0)
+            .element_ref(&conversation_ref)
+            .on_scroll_drag_start(move |_: &Point<Points>| {
+                dragging.replace(true);
+            })
+            .on_scroll(move |event: &ScrollEvent| {
+                if dragging.get() {
+                    following.set(
+                        event.offset.y + event.size.height >= event.content_size.height - px(40.0),
+                    );
+                }
+            })
+            .on_scroll_end(move |_: &Point<Points>| {
+                dragging.replace(false);
+            })
+            .on_momentum_end(move |_: &Point<Points>| {
+                dragging.replace(false);
+            })
+            .test_id("assistant-conversation"),
         )
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .test_id("assistant-conversation")
-                .child(
-                    view()
-                        .gap_3()
-                        .child(when(
-                            move || store.chat_messages.with(Vec::is_empty),
-                            || empty_state(move || t!("assistant_empty")),
-                        ))
-                        .child(each(
-                            store.chat_messages,
-                            |message: &ChatMessage| message.id,
-                            |message, _| message_bubble(message),
-                        ))
-                        .child(when(
-                            move || store.loading_ai.get(),
-                            || {
-                                text(move || t!("assistant_evaluating"))
-                                    .test_id("assistant-loading")
-                                    .text_sm()
-                                    .text_color(move || theme().muted_foreground)
-                            },
-                        )),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .flex_shrink_0()
-                .gap_2()
-                .child(quick_action(
-                    "chip_move_tomorrow",
-                    "chip-move-tomorrow",
-                    WhatIfIntentKind::Reschedule,
-                ))
-                .child(quick_action(
-                    "chip_two_tasks",
-                    "chip-two-tasks",
-                    WhatIfIntentKind::ChainTasks,
-                ))
-                .child(quick_action(
-                    "chip_earliest",
-                    "chip-earliest",
-                    WhatIfIntentKind::EarliestWindow,
-                )),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .flex_shrink_0()
-                .gap_2()
-                .child(
-                    styled_input(move || t!("assistant_placeholder"), draft)
-                        .test_id("assistant-input")
-                        .label(move || t!("assistant_placeholder"))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .return_key_type(ReturnKeyType::Send)
-                        .on_submit(move |_: &str| submit()),
-                )
-                .child({
-                    let send_disabled =
-                        move || store.loading_ai.get() || draft.with(|text| text.trim().is_empty());
-                    button()
-                        .test_id("assistant-send-btn")
-                        .accessibility_label(move || Some(t!("assistant_send").into()))
-                        .disabled(send_disabled)
-                        .min_h(px(44.0))
-                        .px_4()
-                        .py_2()
-                        .items_center()
-                        .justify_center()
-                        .rounded(move || theme().radius)
-                        .bg(move || {
-                            if send_disabled() {
-                                theme().muted
-                            } else {
-                                primary_button_bg()
-                            }
-                        })
-                        .transition_colors()
-                        .duration(FAST_MS)
-                        .hover(|style| style.opacity(0.92))
-                        .when(!reduce_motion(), |el| el.active(|s| s.scale(PRESS_SCALE)))
-                        .when(reduce_motion(), |el| el.active(|s| s.opacity(0.8)))
-                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                        .on_press(submit)
-                        .child(
-                            text(move || t!("assistant_send"))
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || {
-                                    if send_disabled() {
-                                        text_subtle()
-                                    } else {
-                                        primary_button_fg()
-                                    }
-                                }),
-                        )
-                }),
-        )
+        .child(when(
+            move || store.chat_messages.with(Vec::is_empty),
+            move || {
+                view()
+                    .test_id("assistant-quick-actions-empty")
+                    .flex_row()
+                    .flex_wrap()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(quick_action(
+                        "chip_move_tomorrow",
+                        "chip-move-tomorrow",
+                        false,
+                    ))
+                    .child(quick_action("chip_two_tasks", "chip-two-tasks", false))
+                    .child(quick_action("chip_earliest", "chip-earliest", false))
+            },
+        ))
+        .child(when(
+            move || store.chat_messages.with(|messages| !messages.is_empty()),
+            move || {
+                scroll()
+                    .test_id("assistant-quick-actions")
+                    .horizontal()
+                    .scrollbar(false)
+                    .h(px(48.0))
+                    .flex_shrink_0()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(quick_action(
+                                "chip_move_tomorrow",
+                                "chip-move-tomorrow",
+                                true,
+                            ))
+                            .child(quick_action("chip_two_tasks", "chip-two-tasks", true))
+                            .child(quick_action("chip_earliest", "chip-earliest", true)),
+                    )
+            },
+        ))
+        .child(composer_bar(
+            composer_input(move || t!("assistant_placeholder"), draft)
+                .test_id("assistant-input")
+                .label(move || t!("assistant_placeholder"))
+                .return_key_type(ReturnKeyType::Send)
+                .on_submit(move |_: &str| submit()),
+            composer_send_button(
+                move || t!("assistant_send").into(),
+                move || store.loading_ai.get() || draft.with(|text| text.trim().is_empty()),
+                submit,
+            ),
+        ))
 }
 
-fn message_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
-    let entrance = enter_fade_up();
-    let is_user = move || message.with(|message| message.is_user);
-    view()
+fn message_bubble(
+    message: Memo<Option<ChatMessage>>,
+    message_id: u64,
+    expanded_tools: Signal<BTreeSet<(u64, String)>>,
+    first_appearance: bool,
+) -> View {
+    let is_user =
+        move || message.with(|message| message.as_ref().is_some_and(|message| message.is_user));
+    let bubble = view()
         .style_with(move |style| {
             if is_user() {
                 style.items_end()
@@ -189,235 +223,121 @@ fn message_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
                 style.items_start()
             }
         })
-        .bind_motion(&entrance)
         .child(
             when(is_user, move || {
-                view()
-                    .max_w(percentage(0.94))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(18.0))
-                    .rounded_br(px(4.0))
-                    .bg(primary_button_bg)
-                    .child(
-                        text(move || message.with(|message| message.text.clone()))
-                            .text_size(px(15.0))
-                            .text_color(primary_button_fg)
-                            .tabular_nums(),
-                    )
+                user_message_bubble(move || {
+                    message.with(|message| {
+                        message
+                            .as_ref()
+                            .map(|message| message.text.clone())
+                            .unwrap_or_default()
+                    })
+                })
             })
-            .otherwise(move || assistant_answer_column(message)),
-        )
+            .otherwise(move || assistant_answer_column(message, message_id, expanded_tools)),
+        );
+    if first_appearance && !reduce_motion() {
+        bubble.bind_motion(&enter_fade_up())
+    } else {
+        bubble
+    }
 }
 
-fn answer_bubble(message: ReadSignal<ChatMessage>) -> impl IntoElement {
-    let message_id = message.with(|message| message.id);
-    let verdict = move || message.with(|message| message.verdict);
-    let tone = move || verdict().map_or_else(brand_tone, action_tone);
+fn answer_bubble(message: Memo<Option<ChatMessage>>, message_id: u64) -> View {
+    let verdict =
+        move || message.with(|message| message.as_ref().and_then(|message| message.verdict));
+    let tone = move || verdict().map_or_else(neutral_tone, action_tone);
     view()
         .test_id(&format!("assistant-message-bubble-{message_id}"))
         .max_w(percentage(0.94))
-        .flex_row()
-        .rounded(px(18.0))
-        .rounded_bl(px(4.0))
-        .overflow_hidden()
-        .bg(move || theme().card)
-        .child(
-            view()
-                .w(px(4.0))
-                .flex_shrink_0()
-                .self_stretch()
-                .bg(move || tone().bar),
-        )
-        .child(
-            view()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .px(px(14.0))
-                .py(px(10.0))
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(when(
-                            move || verdict().is_some(),
-                            move || {
-                                text(move || match verdict() {
-                                    Some(Action::Go) => t!("action_go"),
-                                    Some(Action::Delay) => t!("action_delay"),
-                                    Some(Action::NoGo) => t!("action_nogo"),
-                                    None => String::new(),
-                                })
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || tone().on_surface)
-                            },
-                        )),
-                )
-                .child(
-                    text(move || message.with(|message| message.text.clone()))
-                        .test_id(&format!("assistant-msg-text-{message_id}"))
-                        .text_size(px(15.0))
-                        .text_color(move || theme().foreground)
-                        .tabular_nums(),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .pt_1()
-                        .child(
-                            text(move || t!("assistant_source_prefix", source = ""))
-                                .text_xs()
-                                .text_color(text_subtle),
-                        )
-                        .child(
-                            text(move || message.with(|message| message.source.clone()))
-                                .test_id(&format!("assistant-msg-source-{message_id}"))
-                                .text_xs()
-                                .text_color(text_subtle),
-                        ),
-                ),
-        )
-}
-
-fn assistant_answer_column(message: ReadSignal<ChatMessage>) -> impl IntoElement {
-    let message_id = message.with(|message| message.id);
-    view()
         .gap_2()
-        .child(answer_bubble(message))
-        .child(when(
-            move || message.with(|message| !message.tool_cards.is_empty()),
+        .child(assistant_reply_header(
+            message_id,
             move || {
-                view()
-                    .max_w(percentage(0.94))
-                    .gap_1()
-                    .child(
-                        text(move || t!("assistant_checked_tools"))
-                            .px_1()
-                            .text_xs()
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .child(each(
-                        move || message.with(|message| message.tool_cards.clone()),
-                        |card| card.id.clone(),
-                        |card, _| tool_card(card),
-                    ))
+                message.with(|message| {
+                    message
+                        .as_ref()
+                        .map(|message| message.source.clone())
+                        .unwrap_or_default()
+                })
             },
+            verdict,
+            tone,
         ))
-        .child(when(
-            move || message.with(|message| message.fallback_notice.is_some()),
-            move || fallback_notice(message, message_id),
+        .child(chat_markdown(
+            format!("assistant-msg-text-{message_id}"),
+            move || message.with(|message| message.as_ref().map(|message| message.text.clone())),
         ))
 }
 
-fn tool_card(card: ReadSignal<ToolCardEntry>) -> impl IntoElement {
-    let expanded = signal(false);
-    let card_id = card.with(|card| card.id.to_string());
-    let ok = move || card.with(|card| card.ok);
+fn assistant_answer_column(
+    message: Memo<Option<ChatMessage>>,
+    message_id: u64,
+    expanded_tools: Signal<BTreeSet<(u64, String)>>,
+) -> View {
     view()
-        .gap_1()
-        .child(
-            button()
-                .test_id(&format!("tool-card-{card_id}"))
-                .accessibility_label(move || Some(card.with(|card| card.title.clone())))
-                .min_h(px(44.0))
-                .px_3()
-                .py_2()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .rounded(px(12.0))
-                .bg(move || theme().muted)
-                .hover(|style| style.bg(|| theme().card))
-                .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
-                .on_press(move || expanded.update(|value| *value = !*value))
-                .child(dynamic_icon_view(
+        .gap_3()
+        .child(answer_bubble(message, message_id))
+        .child(when(
+            move || {
+                message.with(|message| {
+                    message
+                        .as_ref()
+                        .is_some_and(|message| !message.tool_cards.is_empty())
+                })
+            },
+            move || {
+                view().max_w(percentage(0.94)).gap_2().child(each(
                     move || {
-                        if ok() {
-                            Icon::CircleCheck
-                        } else {
-                            Icon::TriangleAlert
-                        }
+                        message.with(|message| {
+                            message
+                                .as_ref()
+                                .map(|message| message.tool_cards.clone())
+                                .unwrap_or_default()
+                        })
                     },
-                    18.0,
-                    move || {
-                        if ok() {
-                            go_tone().on_surface
-                        } else {
-                            caution_tone().on_surface
-                        }
+                    |card| card.id.clone(),
+                    move |card, _| {
+                        let succeeded = move || card.with(|card| card.ok);
+                        let card_id = card.with(|card| card.id.to_string());
+                        tool_disclosure_card(
+                            (message_id, card_id),
+                            move || card.with(|card| card.title.clone()),
+                            move || t!("assistant_checked_tools").into(),
+                            move || card.with(|card| card.summary.clone()),
+                            move || {
+                                if succeeded() {
+                                    Icon::CircleCheck
+                                } else {
+                                    Icon::TriangleAlert
+                                }
+                            },
+                            succeeded,
+                            expanded_tools,
+                        )
                     },
                 ))
-                .child(
-                    text(move || card.with(|card| card.title.clone()))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().foreground)
-                        .tabular_nums(),
-                )
-                .child(dynamic_icon_view(
-                    move || {
-                        if expanded.get() {
-                            Icon::ChevronDown
-                        } else {
-                            Icon::ChevronRight
-                        }
-                    },
-                    16.0,
-                    text_subtle,
-                )),
-        )
-        .child(when(
-            move || expanded.get(),
-            move || {
-                view()
-                    .test_id(&format!("tool-card-summary-{card_id}"))
-                    .when(!reduce_motion(), |content| {
-                        content.bind_motion(&enter_fade_up())
-                    })
-                    .px_3()
-                    .py_2()
-                    .rounded(px(12.0))
-                    .bg(move || theme().card)
-                    .child(
-                        text(move || card.with(|card| card.summary.clone()))
-                            .text_size(px(13.0))
-                            .text_color(move || theme().muted_foreground)
-                            .tabular_nums(),
-                    )
             },
         ))
-}
-
-fn fallback_notice(message: ReadSignal<ChatMessage>, message_id: u64) -> impl IntoElement {
-    view()
-        .test_id(&format!("assistant-fallback-notice-{message_id}"))
-        .max_w(percentage(0.94))
-        .min_h(px(44.0))
-        .px_3()
-        .py_2()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .rounded(px(12.0))
-        .bg(move || theme().muted)
-        .child(icon_view(Icon::WifiOff, 18.0, text_subtle))
-        .child(
-            text(move || {
-                message.with(|message| message.fallback_notice.clone().unwrap_or_default())
-            })
-            .flex_1()
-            .text_size(px(13.0))
-            .text_color(move || theme().muted_foreground)
-            .tabular_nums(),
-        )
+        .child(when(
+            move || {
+                message.with(|message| {
+                    message
+                        .as_ref()
+                        .is_some_and(|message| message.fallback_notice.is_some())
+                })
+            },
+            move || {
+                assistant_fallback_notice(message_id, move || {
+                    message.with(|message| {
+                        message
+                            .as_ref()
+                            .and_then(|message| message.fallback_notice.clone())
+                            .unwrap_or_default()
+                    })
+                })
+            },
+        ))
 }
 
 fn short_task_label(task: &TaskId, fallback_name: &str, locale: LocaleCode) -> String {
@@ -439,13 +359,15 @@ fn short_task_label(task: &TaskId, fallback_name: &str, locale: LocaleCode) -> S
 
 #[cfg(test)]
 mod tests {
+    use hackstem_core::Action;
     use nsh_core::platform::Os;
     use nsh_engine::{ColorScheme, EngineConfig, Root};
     use nsh_testing::{Headless, MemoryStorage};
 
     use super::*;
     use crate::App;
-    use crate::state::{AppStore, embedded_translations};
+    use crate::state::{AppStore, ToolCardEntry, embedded_translations};
+    use crate::ui::controls::{ButtonVariant, app_button};
     use crate::ui::theme::embedded_theme_tokens;
 
     #[component]
@@ -455,10 +377,10 @@ mod tests {
         view()
             .flex_1()
             .child(
-                button()
-                    .test_id("push-assistant-card-fixture")
-                    .min_h(px(44.0))
-                    .on_press(move || {
+                app_button(
+                    "Add assistant fixture",
+                    ButtonVariant::Secondary,
+                    move || {
                         store.push_chat_with_tools(
                             false,
                             "The repair can proceed during the checked window.".to_owned(),
@@ -482,8 +404,60 @@ mod tests {
                             ],
                             Some(t!("assistant_offline_fallback").into()),
                         );
-                    })
-                    .child(text("Add assistant fixture")),
+                    },
+                )
+                .test_id("push-assistant-card-fixture")
+                .min_h(px(44.0)),
+            )
+            .child(
+                app_button(
+                    "Add virtual list fixtures",
+                    ButtonVariant::Secondary,
+                    move || {
+                        for index in 0..32 {
+                            store.push_chat_with_tools(
+                                false,
+                                format!("Virtualized reply {index}"),
+                                "test-model".into(),
+                                None,
+                                vec![ToolCardEntry {
+                                    id: format!("tool-{index}").into(),
+                                    title: format!("Tool {index}").into(),
+                                    summary: format!("Summary {index}").into(),
+                                    ok: true,
+                                }],
+                                None,
+                            );
+                        }
+                    },
+                )
+                .test_id("push-assistant-list-fixture")
+                .min_h(px(44.0)),
+            )
+            .child(
+                app_button(
+                    "Add duplicate tool cards",
+                    ButtonVariant::Secondary,
+                    move || {
+                        for _ in 0..2 {
+                            store.push_chat_with_tools(
+                                false,
+                                "Repeated assessment reply".to_owned(),
+                                "test-model".into(),
+                                None,
+                                vec![ToolCardEntry {
+                                    id: "offline_assess_task_1-0".into(),
+                                    title: "Assess the task".into(),
+                                    summary: "Conditions are suitable.".into(),
+                                    ok: true,
+                                }],
+                                None,
+                            );
+                        }
+                    },
+                )
+                .test_id("push-assistant-duplicate-card-fixture")
+                .min_h(px(44.0)),
             )
             .child(assistant_view())
     }
@@ -539,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn assistant_renders_expandable_tool_cards_source_footer_and_fallback_notice()
+    fn assistant_renders_markdown_reply_header_expandable_tools_and_fallback_notice()
     -> Result<(), String> {
         let root = Root::of::<AssistantCardsHarness>()
             .tokens(embedded_theme_tokens())
@@ -554,6 +528,8 @@ mod tests {
         app.wait_for("text:The repair can proceed during the checked window.")?;
         app.wait_for("text:test-model")?;
         app.wait_for("id:assistant-fallback-notice-1")?;
+        assert_eq!(app.screen().count("text:GO")?, 1);
+        assert_eq!(app.screen().count("text:WAIT")?, 0);
 
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             app.set_environment("appearance and text size", |environment| {
@@ -569,24 +545,104 @@ mod tests {
                     .bounds
             };
             let bubble = bounds("assistant-message-bubble-1");
+            let header = bounds("assistant-msg-header-1");
             let answer = bounds("assistant-msg-text-1");
             let source = bounds("assistant-msg-source-1");
             let first_card = bounds("tool-card-1");
             let second_card = bounds("tool-card-2");
             let fallback = bounds("assistant-fallback-notice-1");
             assert!(bubble.origin.y + bubble.size.height <= first_card.origin.y);
-            assert!(answer.origin.y + answer.size.height <= source.origin.y);
+            assert!(header.origin.y + header.size.height <= answer.origin.y);
+            assert!(source.origin.y >= header.origin.y);
+            assert!(answer.origin.y + answer.size.height <= first_card.origin.y);
+            assert!(first_card.origin.y + first_card.size.height <= second_card.origin.y);
+            assert!(second_card.origin.y + second_card.size.height <= fallback.origin.y);
             assert!(first_card.size.height >= px(44.0));
             assert!(second_card.size.height >= px(44.0));
             assert!(fallback.size.height >= px(44.0));
             assert!(!app.shows("id:tool-card-summary-1"));
+            assert_eq!(
+                app.screen().accessibility_state("id:tool-card-1")?.expanded,
+                Some(false)
+            );
 
             app.press("id:tool-card-1")?;
             app.wait_for("id:tool-card-summary-1")?;
+            assert_eq!(
+                app.screen().accessibility_state("id:tool-card-1")?.expanded,
+                Some(true)
+            );
             app.wait_for("text:Wind 6 m/s · gusts 9 m/s · suitable from 06:00 to 20:00.")?;
             app.press("id:tool-card-1")?;
             assert!(!app.shows("id:tool-card-summary-1"));
+            assert_eq!(
+                app.screen().accessibility_state("id:tool-card-1")?.expanded,
+                Some(false)
+            );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_duplicate_tool_ids_expand_only_in_their_message() -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(402.0), px(874.0));
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-duplicate-card-fixture")?;
+        assert_eq!(
+            app.screen().count("id:tool-card-offline_assess_task_1-0")?,
+            2
+        );
+
+        app.press("id:tool-card-offline_assess_task_1-0 >> nth=0")?;
+        assert_eq!(
+            app.screen()
+                .count("id:tool-card-summary-offline_assess_task_1-0")?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_virtual_rows_keep_tool_expansion_by_card_id_when_recycled() -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(402.0), px(874.0));
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-list-fixture")?;
+        app.wait_for("id:tool-card-tool-31")?;
+
+        app.press("id:tool-card-tool-31")?;
+        app.wait_for("id:tool-card-summary-tool-31")?;
+        app.scroll("id:assistant-conversation", px(-3_000.0))?;
+        assert!(!app.shows("id:tool-card-summary-tool-31"));
+
+        let recycled_card = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter_map(|node| node.test_id)
+            .find_map(|id| {
+                id.strip_prefix("tool-card-tool-")
+                    .filter(|suffix| *suffix != "31")
+                    .map(|suffix| format!("tool-card-summary-tool-{suffix}"))
+            })
+            .ok_or_else(|| "No recycled tool card was visible after scrolling".to_owned())?;
+        assert!(!app.shows(&format!("id:{recycled_card}")));
+
+        app.scroll("id:assistant-conversation", px(3_000.0))?;
+        app.wait_for("id:tool-card-summary-tool-31")?;
         Ok(())
     }
 }

@@ -114,9 +114,10 @@ fn tab_content(store: AppStore) -> impl IntoElement {
                     if store.loading_forecast.get() {
                         t!("loading")
                     } else {
-                        "Forecast could not be updated. Showing cached data.".into()
+                        store.status_notice.get().unwrap_or_default().to_string()
                     }
                 })
+                .test_id("forecast-status-notice")
                 .px_4()
                 .pb_2()
                 .text_xs()

@@ -111,6 +111,10 @@ fn copilot_demo_selects_tools_for_the_standard_safety_questions() {
             "plan_week",
         ),
         (
+            "Explain this week's plan for Hardegsen with 1 crew.",
+            "plan_week",
+        ),
+        (
             "Which site is best for inspection tomorrow?",
             "compare_sites",
         ),
@@ -184,6 +188,155 @@ fn copilot_demo_selects_tools_for_the_standard_safety_questions() {
             final_response.to_string().contains("8"),
             "expected tool output carried into final: {final_response}"
         );
+    }
+}
+
+#[test]
+fn copilot_demo_summarizes_nested_weekly_plan_windows() {
+    let mut demo = LlmMockConfig::copilot_demo();
+    configure(&mut demo);
+    let server = LlmMockServer::spawn(demo).expect("spawn demo mock");
+    let plan = json!({
+        "scheduled": [{
+            "task_name": "Crane operation",
+            "window": {
+                "start": "2026-11-23T08:00:00",
+                "end": "2026-11-23T12:00:00"
+            }
+        }]
+    });
+    let (status, response) = request(
+        &server,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"messages":[{
+            "role":"tool",
+            "content":plan.to_string()
+        }]})),
+    );
+
+    assert_eq!(status, 200);
+    let answer = response["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("assistant answer");
+    assert!(answer.contains("Crane operation"), "answer: {answer}");
+    assert!(
+        answer.contains("2026-11-23 08:00–12:00"),
+        "answer: {answer}"
+    );
+}
+
+#[test]
+fn copilot_demo_uses_system_language_and_formats_tool_times_naturally() {
+    let mut demo = LlmMockConfig::copilot_demo();
+    configure(&mut demo);
+    let server = LlmMockServer::spawn(demo).expect("spawn demo mock");
+    let plan = json!({
+        "scheduled": [{
+            "task_name": "Crane operation",
+            "window": {
+                "start": "2026-11-23T08:00:00",
+                "end": "2026-11-23T12:00:00"
+            }
+        }]
+    });
+
+    for (language, expected) in [
+        (
+            "English",
+            "Scheduled plan: Crane operation: 2026-11-23 08:00–12:00.",
+        ),
+        (
+            "German",
+            "Wochenplan: Crane operation: 2026-11-23 08:00–12:00.",
+        ),
+        (
+            "Spanish",
+            "Plan programado: Crane operation: 2026-11-23 08:00–12:00.",
+        ),
+    ] {
+        let (status, response) = request(
+            &server,
+            "POST",
+            "/v1/chat/completions",
+            Some(json!({
+                "messages": [
+                    {"role":"system", "content":format!("You are a safety copilot. Answer in {language}.")},
+                    {"role":"tool", "content":plan.to_string()}
+                ]
+            })),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(
+            response["choices"][0]["message"]["content"], expected,
+            "language: {language}"
+        );
+    }
+}
+
+#[test]
+fn copilot_demo_localizes_assessment_actions_and_risk_levels() {
+    let mut demo = LlmMockConfig::copilot_demo();
+    configure(&mut demo);
+    let server = LlmMockServer::spawn(demo).expect("spawn demo mock");
+
+    for (action, risk, german_action, german_risk, spanish_action, spanish_risk) in [
+        (
+            "go",
+            "low",
+            "Arbeit kann beginnen",
+            "niedrig",
+            "Se puede trabajar",
+            "bajo",
+        ),
+        (
+            "delay",
+            "caution",
+            "Verschieben",
+            "Vorsicht",
+            "Aplazar",
+            "precaución",
+        ),
+        (
+            "no_go",
+            "high",
+            "Keine Freigabe",
+            "hoch",
+            "No autorizado",
+            "alto",
+        ),
+    ] {
+        let result = json!({
+            "action": action,
+            "risk_level": risk,
+            "date": "2026-11-23"
+        });
+        for (language, expected) in [
+            (
+                "German",
+                format!("Bewertung für 2026-11-23: {german_action} (Risiko: {german_risk})."),
+            ),
+            (
+                "Spanish",
+                format!("Evaluación para 2026-11-23: {spanish_action} (riesgo: {spanish_risk})."),
+            ),
+        ] {
+            let (_, response) = request(
+                &server,
+                "POST",
+                "/v1/chat/completions",
+                Some(json!({
+                    "messages": [
+                        {"role":"system", "content":format!("Answer in {language}.")},
+                        {"role":"tool", "content":result.to_string()}
+                    ]
+                })),
+            );
+            let answer = response["choices"][0]["message"]["content"]
+                .as_str()
+                .expect("localized assistant answer");
+            assert_eq!(answer, expected, "language: {language}");
+        }
     }
 }
 

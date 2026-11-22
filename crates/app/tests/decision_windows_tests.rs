@@ -218,7 +218,7 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
     )?;
     app.wait_for("GO")?;
     assert!(app.shows("Hardegsen Wind Farm"));
-    assert!(app.shows("Online · updated 08:00"));
+    assert!(app.shows("Demo · data from 08:00"));
     assert!(
         app.screen()
             .matches("id:decision-risk-badge >> text:With caution")?
@@ -230,9 +230,21 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
     assert!(app.shows("Offline advisor · no network needed"));
     assert!(!app.shows("Offline Deterministic"));
     assert!(!app.screen().matches("id:guidance-what")?);
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:explain-toggle-btn")?
+            .expanded,
+        Some(false)
+    );
 
     app.press("id:explain-toggle-btn")?;
     assert!(app.screen().matches("id:guidance-what")?);
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:explain-toggle-btn")?
+            .expanded,
+        Some(true)
+    );
     assert!(app.screen().matches("id:guidance-why")?);
     assert!(app.screen().matches("id:guidance-who")?);
     assert!(
@@ -241,6 +253,14 @@ fn hardegsen_repair_separates_go_from_caution_and_explains_the_morning_window() 
             .iter()
             .any(|text| text.contains("Allow time to reach safety"))
     );
+    app.press("id:explain-toggle-btn")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:explain-toggle-btn")?
+            .expanded,
+        Some(false)
+    );
+    app.wait_for_gone("id:guidance-what", Duration::from_secs(2))?;
     Ok(())
 }
 
@@ -296,9 +316,29 @@ fn task_factors_reflect_recommended_window_without_contradicting_go() -> Result<
     );
     assert!(!app.screen().matches("id:window-metric-VisibilityMinM")?);
     assert!(!app.screen().matches("id:window-metric-SnowfallCmH")?);
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:factors-within-limits-row")?
+            .expanded,
+        Some(false)
+    );
 
     app.press("id:factors-within-limits-row")?;
     app.wait_for("id:window-metric-TemperatureMinC")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:factors-within-limits-row")?
+            .expanded,
+        Some(true)
+    );
+    app.press("id:factors-within-limits-row")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:factors-within-limits-row")?
+            .expanded,
+        Some(false)
+    );
+    app.wait_for_gone("id:window-metric-TemperatureMinC", Duration::from_secs(2))?;
 
     app.press("id:task-context-row")?;
     app.wait_for("id:task-sheet-close-btn")?;
@@ -364,6 +404,12 @@ fn windows_segmented_control_switches_between_24h_list_and_7d_grid() -> Result<(
     let mut app = start()?;
     app.press("id:nav-tab-windows")?;
     app.wait_for("HOUR BY HOUR")?;
+    assert_eq!(
+        app.screen()
+            .count("role:radiogroup[Forecast range] >> role:radio")?,
+        2
+    );
+    assert!(app.screen().selected("id:windows-seg-24h")?);
     assert!(app.screen().matches("id:hour-vertical-list")?);
     assert!(app.shows("Now"));
     assert!(app.shows("Today"));
@@ -371,6 +417,8 @@ fn windows_segmented_control_switches_between_24h_list_and_7d_grid() -> Result<(
 
     app.press("id:windows-seg-7d")?;
     app.wait_for("7-DAY OUTLOOK · 6-HOUR BLOCKS")?;
+    assert!(app.screen().selected("id:windows-seg-7d")?);
+    assert!(!app.screen().selected("id:windows-seg-24h")?);
     assert!(!app.screen().matches("id:hour-vertical-list")?);
     assert!(app.screen().matches("id:daily-schedule-matrix")?);
     assert!(app.screen().matches("id:day-2026-12-09")?);
@@ -399,6 +447,10 @@ fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes(
     app.wait_for("id:weekly-plan-slot-major_corrective_maintenance")?;
     app.wait_for("id:weekly-plan-slot-crane_operation")?;
 
+    assert_eq!(
+        app.screen().count("role:radiogroup[Crews] >> role:radio")?,
+        3
+    );
     assert!(app.screen().matches("id:daily-schedule-matrix")?);
     for task in [
         "site_access",
@@ -436,6 +488,7 @@ fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes(
         app.screen()
             .matches("id:weekly-plan-day-2026-12-03 >> text:Thu 03")?
     );
+    assert!(app.shows("3 scheduled · 1 crew"));
 
     let nodes = app.screen().layout_nodes();
     let slot_top = |task: &str| {
@@ -453,7 +506,7 @@ fn weekly_plan_renders_priority_order_and_reassigns_work_when_crew_size_changes(
     app.press("id:weekly-plan-crew-2")?;
     assert!(app.screen().selected("id:weekly-plan-crew-2")?);
     app.wait_for("id:weekly-plan-slot-major_corrective_maintenance >> text:Crew 2")?;
-    assert!(app.shows("3 scheduled · 2 crew(s)"));
+    assert!(app.shows("3 scheduled · 2 crews"));
     Ok(())
 }
 
