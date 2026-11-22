@@ -409,31 +409,34 @@ mod tests {
     fn generated_mapping_and_threshold_deeplinks_parse_back() {
         use hackstem_core::config::{decode_base64_flexible, parse_mwe_config, parse_tasks_config};
 
-        let generated = Surprise::generate(8);
-        let mapping = generated.provider_mapping_toml("http://127.0.0.1:8787/forecast");
-        let mwe_link = format!(
-            "fieldsafety://config?mwe={}",
-            hackstem_core::config::encode_base64_url(mapping.as_bytes())
-        );
-        let mwe_encoded = mwe_link.split_once("?mwe=").unwrap().1;
-        let mwe_text = String::from_utf8(decode_base64_flexible(mwe_encoded).unwrap()).unwrap();
-        let mwe = parse_mwe_config(&mwe_text).unwrap();
-        assert_eq!(mwe.timestamp_field, generated.config.timestamp_field);
-        assert_eq!(
-            mwe.variables.extra[&generated.extra_variable],
-            generated.config.variable_ids[&generated.extra_variable]
-        );
+        for seed in [1, 8] {
+            let generated = Surprise::generate(seed);
+            let mapping = generated.provider_mapping_toml("http://127.0.0.1:8787/forecast");
+            let mwe_link = format!(
+                "fieldsafety://config?mwe={}",
+                hackstem_core::config::encode_base64_url(mapping.as_bytes())
+            );
+            let mwe_encoded = mwe_link.split_once("?mwe=").unwrap().1;
+            let mwe_text = String::from_utf8(decode_base64_flexible(mwe_encoded).unwrap()).unwrap();
+            let mwe = parse_mwe_config(&mwe_text).unwrap();
+            assert_eq!(mwe.timestamp_field, generated.config.timestamp_field);
+            assert_eq!(
+                mwe.variables.extra[&generated.extra_variable],
+                generated.config.variable_ids[&generated.extra_variable]
+            );
 
-        let imported =
-            crate::thresholds_import::import_text(&generated.threshold_csv(), false).unwrap();
-        let tasks_encoded = imported.deeplink.split_once("?tasks=").unwrap().1;
-        let tasks_text = String::from_utf8(decode_base64_flexible(tasks_encoded).unwrap()).unwrap();
-        let tasks = parse_tasks_config(&tasks_text).unwrap();
-        assert!(
-            tasks.tasks[0]
-                .thresholds
-                .extra
-                .contains_key(&generated.extra_variable)
-        );
+            let imported =
+                crate::thresholds_import::import_text(&generated.threshold_csv(), false).unwrap();
+            let tasks_encoded = imported.deeplink.split_once("?tasks=").unwrap().1;
+            let tasks_text =
+                String::from_utf8(decode_base64_flexible(tasks_encoded).unwrap()).unwrap();
+            let tasks = parse_tasks_config(&tasks_text).unwrap();
+            assert!(
+                tasks.tasks[0]
+                    .thresholds
+                    .extra
+                    .contains_key(&generated.extra_variable)
+            );
+        }
     }
 }
