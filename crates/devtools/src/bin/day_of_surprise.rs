@@ -15,6 +15,8 @@ fn run() -> Result<(), String> {
     let mut output = None;
     let mut fetch = None;
     let mut forecast = None;
+    let mut probe_mapping = None;
+    let mut mapping_output = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--seed" => {
@@ -32,9 +34,19 @@ fn run() -> Result<(), String> {
                     args.next().ok_or("--forecast-out needs a path")?,
                 ))
             }
+            "--apply-probe" => {
+                probe_mapping = Some(PathBuf::from(
+                    args.next().ok_or("--apply-probe needs a path")?,
+                ))
+            }
+            "--mapping-out" => {
+                mapping_output = Some(PathBuf::from(
+                    args.next().ok_or("--mapping-out needs a path")?,
+                ))
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: day-of-surprise --seed <u64> --out <directory> [--fetch <endpoint> --forecast-out <path>]"
+                    "Usage: day-of-surprise --seed <u64> --out <directory> [--apply-probe <probe.toml> --mapping-out <verified.toml>] [--fetch <endpoint> --forecast-out <path>]"
                 );
                 return Ok(());
             }
@@ -60,6 +72,20 @@ fn run() -> Result<(), String> {
         surprise.extra_variable
     );
     println!("wrote {}", output.display());
+    match (probe_mapping, mapping_output) {
+        (Some(probe_path), Some(mapping_path)) => {
+            let probe_toml =
+                std::fs::read_to_string(probe_path).map_err(|error| error.to_string())?;
+            let mapping = surprise.apply_organizer_catalog(&probe_toml)?;
+            std::fs::write(&mapping_path, mapping).map_err(|error| error.to_string())?;
+            println!(
+                "wrote organizer-verified mapping to {}",
+                mapping_path.display()
+            );
+        }
+        (None, None) => {}
+        _ => return Err("--apply-probe and --mapping-out must be supplied together".into()),
+    }
     match (fetch, forecast) {
         (Some(endpoint), Some(path)) => {
             let toml = std::fs::read_to_string(output.join("mwe-mapping.toml"))

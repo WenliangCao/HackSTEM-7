@@ -81,6 +81,20 @@ impl Surprise {
             variable_ids,
             ..MockConfig::default()
         };
+        let (limit, warn): (f64, f64) = match extra_variable {
+            "icing_idx" => (0.5, 0.3),
+            "wave_h" => (1.8, 1.5),
+            _ => (2.5, 2.0),
+        };
+        config.extra_hourly_values.insert(
+            extra_variable.into(),
+            BTreeMap::from([
+                ("12".into(), warn),
+                ("13".into(), warn),
+                ("14".into(), limit + (limit * 0.2).max(0.1)),
+                ("15".into(), limit + (limit * 0.2).max(0.1)),
+            ]),
+        );
         config.bind = "127.0.0.1:8787".into();
         Self {
             seed,
@@ -181,14 +195,9 @@ impl Surprise {
     }
 
     pub fn cases_json(&self) -> String {
-        let boundary_action = if self.extra_variable == "wave_h" {
-            "Delay"
-        } else {
-            "Go"
-        };
         serde_json::to_string_pretty(&serde_json::json!({ "cases": [
             {"id":"normal-period","task":"rehearsal_task","site":"hardegsen","date":"2026-12-04","start":"08:00","end":"10:00","expected_action":"Go"},
-            {"id":"extra-boundary-period","task":"rehearsal_task","site":"hardegsen","date":"2026-12-03","start":"12:00","end":"14:00","expected_action":boundary_action},
+            {"id":"extra-warning-period","task":"rehearsal_task","site":"hardegsen","date":"2026-12-03","start":"12:00","end":"14:00","expected_action":"Go","expected_risk":"Caution"},
             {"id":"extra-over-limit-period","task":"rehearsal_task","site":"hardegsen","date":"2026-12-03","start":"14:00","end":"16:00","expected_action":"Delay","expected_hazards":[self.extra_variable]}
         ] })).expect("JSON serialization cannot fail")
     }
@@ -240,6 +249,39 @@ impl Surprise {
             toml_string(&self.config.lightning_unit),
         ));
         output
+    }
+
+    pub fn apply_organizer_catalog(&self, probe_toml: &str) -> Result<String, String> {
+        use hackstem_core::config::parse_mwe_config;
+
+        #[derive(Serialize)]
+        struct Wrapped<'a> {
+            my_weather_energy: &'a hackstem_core::MyWeatherEnergyConfig,
+        }
+
+        let mut config = parse_mwe_config(probe_toml).map_err(|error| error.to_string())?;
+        config.variables.wind_speed_ms = self.config.variable_ids["wind_speed_ms"].clone();
+        config.variables.wind_gust_ms = self.config.variable_ids["wind_gust_ms"].clone();
+        config.variables.lightning_probability_pct =
+            self.config.variable_ids["lightning_probability_pct"].clone();
+        config.variables.precipitation_mm_h =
+            self.config.variable_ids["precipitation_mm_h"].clone();
+        config.variables.temperature_2m_c = self.config.variable_ids["temperature_2m_c"].clone();
+        config.variables.relative_humidity_pct =
+            self.config.variable_ids["relative_humidity_pct"].clone();
+        config.variables.visibility_m = self.config.variable_ids["visibility_m"].clone();
+        config.variables.snowfall_cm_h = self.config.variable_ids["snowfall_cm_h"].clone();
+        config.variables.extra.insert(
+            self.extra_variable.clone(),
+            self.config.variable_ids[&self.extra_variable].clone(),
+        );
+        config.units.wind = self.config.wind_unit.clone();
+        config.units.temperature = self.config.temp_unit.clone();
+        config.units.lightning = self.config.lightning_unit.clone();
+        toml::to_string(&Wrapped {
+            my_weather_energy: &config,
+        })
+        .map_err(|error| error.to_string())
     }
 }
 
