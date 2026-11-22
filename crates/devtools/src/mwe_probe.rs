@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::process::Command;
 
 use chrono::{Duration, Utc};
@@ -206,6 +207,7 @@ fn parse_csv(text: &str) -> Result<ParsedPayload, String> {
         .iter()
         .find(|header| is_timestamp(header))
         .cloned()
+        .or_else(|| headers.first().cloned())
         .ok_or("CSV has no recognizable timestamp column")?;
     let mut rows = Vec::new();
     for line in lines {
@@ -647,4 +649,76 @@ pub fn probe(
         auth_value,
     )?;
     probe_payload(&raw, endpoint, auth_header, auth_value)
+}
+
+pub fn export_forecast(config_toml: &str, output: &Path) -> Result<usize, String> {
+    use chrono::{Duration, Utc};
+    use hackstem_core::config::{load_embedded_sites_config, parse_mwe_config};
+    use hackstem_providers::{
+        HttpResponse, WeatherFetchSpec, WeatherProvider,
+        weather::my_weather_energy::MyWeatherEnergyProvider,
+    };
+
+    let config = parse_mwe_config(config_toml).map_err(|error| error.to_string())?;
+    if config.endpoint.trim().is_empty() {
+        return Err("MWE config endpoint must not be empty".into());
+    }
+    let sites = load_embedded_sites_config().map_err(|error| error.to_string())?;
+    let site = sites
+        .find("hardegsen")
+        .ok_or("embedded hardegsen site is missing")?
+        .clone();
+    let now = Utc::now();
+    let spec = WeatherFetchSpec {
+        site,
+        from_epoch_ms: now.timestamp_millis(),
+        to_epoch_ms: (now + Duration::days(7)).timestamp_millis(),
+        forecast_days: 7,
+    };
+    let provider = MyWeatherEnergyProvider::new(config.clone());
+    let request_body = provider
+        .build_requests(&spec)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .next()
+        .and_then(|request| request.body)
+        .ok_or("provider built no request body")?;
+    let body: Value = serde_json::from_slice(&request_body).map_err(|error| error.to_string())?;
+    let response = request(
+        &config.endpoint,
+        &body,
+        &config.auth_header,
+        &config.auth_value,
+    )?;
+    let forecast = provider
+        .parse_responses(
+            &spec,
+            &[HttpResponse {
+                status: 200,
+                body: response,
+            }],
+            now.timestamp_millis(),
+        )
+        .map_err(|error| error.to_string())?;
+    let count = forecast.hours.len();
+    let bytes = serde_json::to_vec_pretty(&forecast).map_err(|error| error.to_string())?;
+    std::fs::write(output, bytes).map_err(|error| error.to_string())?;
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_accepts_custom_csv_timestamp_field() {
+        let body =
+            b"valid_at_x7,ws100\n2026-12-03T08:00:00+01:00,6.2\n2026-12-03T09:00:00+01:00,6.5\n";
+        let report = probe_payload(body, "http://127.0.0.1:8787/forecast", "", "")
+            .expect("custom timestamp CSV probe");
+        assert_eq!(report.shape, "csv");
+        assert_eq!(report.timestamp_field, "valid_at_x7");
+        assert_eq!(report.time_format, "iso_offset");
+        assert_eq!(report.hour_count, 2);
+    }
 }

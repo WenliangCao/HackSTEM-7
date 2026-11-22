@@ -10,12 +10,10 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 hackstem-core = { path = "../core" }
+hackstem-providers = { path = "../providers" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
-
-[dev-dependencies]
-hackstem-providers = { path = "../providers" }
 
 [[bin]]
 name = "mwe-mock"
@@ -36,3 +34,7 @@ path = "src/bin/llm_mock.rs"
 [[bin]]
 name = "check-cases"
 path = "src/bin/check_cases.rs"
+
+[[bin]]
+name = "day-of-surprise"
+path = "src/bin/day_of_surprise.rs"

@@ -5,29 +5,37 @@ Keep the mock, Open-Meteo fallback, and both test devices available throughout. 
 ## Cutover checklist
 
 1. **Collect organizer details**: API endpoint, required auth header/value, variable catalogue, and the threshold sheet (CSV/JSON; hand-transcribe a PDF into the template below).
-2. **Probe the API** (about 2 minutes):
+2. **Probe the API** (about 2 minutes), saving the suggested mapping for review:
 
    ```sh
-   cargo run -p hackstem-devtools --bin mwe-probe -- --endpoint 'https://HOST/forecast' --auth-header 'Authorization' --auth-value 'TOKEN' --site hardegsen
+   cargo run -p hackstem-devtools --bin mwe-probe -- --endpoint 'https://HOST/forecast' --auth-header 'Authorization' --auth-value "$MWE_API_TOKEN" --site hardegsen --out-toml /tmp/mwe-probe.toml
    ```
 
    Confirm response shape, timestamp field/format, units, horizon, and each suggested mapping. Do not accept numeric-only guesses without comparing sample ranges to the organizer's variable catalogue.
-3. **Apply weather config**: send the printed `fieldsafety://config?mwe=...` link to the iOS and Android test devices. Alternatively, paste the emitted TOML in Settings → Weather Data Source → MyWeather&Energy. Confirm endpoint, credentials, mappings, timestamp field, and unit settings on both devices.
-4. **Import thresholds** (about 3 minutes):
+3. **Review and write the MWE mapping**: compare every suggested variable and unit with the organizer catalogue and sample ranges. Edit `/tmp/mwe-probe.toml` to correct mappings, add every organizer extra variable under `[my_weather_energy.variables.extra]`, and set verified units. Save the reviewed file as `/tmp/mwe.toml`.
+4. **Generate and validate the MWE deeplink and forecast** from the reviewed mapping:
+
+   ```sh
+   cargo run -p hackstem-devtools --bin mwe-probe -- --mwe-config /tmp/mwe.toml --out-deeplink /tmp/mwe.deeplink --out-forecast /tmp/forecast-series.json
+   ```
+
+   Decode `/tmp/mwe.deeplink`, verify it parses as `fieldsafety://config?mwe=...`, then send it to both test devices. `/tmp/forecast-series.json` is the `ForecastSeries` parsed by `MyWeatherEnergyProvider` using the exact reviewed mapping.
+5. **Import thresholds** (about 3 minutes):
 
    ```sh
    cargo run -p hackstem-devtools --bin thresholds-import -- organizer-thresholds.csv --out /tmp/tasks.toml --deeplink
    ```
 
    Review `/tmp/tasks.toml`, then send the printed `fieldsafety://config?tasks=...` link to both devices. If deeplinks are unavailable, update `config/tasks.toml`, rebuild, and reinstall both apps.
-5. **Run organizer technical cases** with `check-cases` (P1-G) using the exact supplied cases:
+6. **Run organizer technical cases** with `check-cases` (P1-G) using the exact supplied cases:
 
    ```sh
-   cargo run -p hackstem-devtools --bin check-cases -- organizer-cases.json
+   cargo run -p hackstem-devtools --bin check-cases -- organizer-cases.json \
+     --tasks /tmp/tasks.toml --forecast /tmp/forecast-series.json
    ```
 
-   Record pass/fail and any deviation before proceeding.
-6. **Verify both devices**: inspect at least one normal and one threshold-boundary forecast, confirm hourly labels/units and task recommendations, and capture the requested screenshots. Keep Open-Meteo and the offline fixture fallback ready if the organizer endpoint is unavailable.
+   `/tmp/forecast-series.json` must contain the normalized `ForecastSeries` parsed by `MyWeatherEnergyProvider` from the same endpoint and mapping imported on the devices. Check that it covers every case date before running. Record pass/fail and any deviation before proceeding.
+7. **Verify both devices**: inspect at least one normal and one threshold-boundary forecast, confirm hourly labels/units and task recommendations, and capture the requested screenshots. Keep Open-Meteo and the offline fixture fallback ready if the organizer endpoint is unavailable.
 
 ## Troubleshooting
 

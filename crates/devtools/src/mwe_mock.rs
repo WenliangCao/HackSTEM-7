@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -68,6 +68,7 @@ pub struct MockConfig {
     pub source: String,
     pub numeric_ids: bool,
     pub variable_ids: BTreeMap<String, String>,
+    pub extra_hourly_values: BTreeMap<String, BTreeMap<String, f64>>,
     pub utc_offset_seconds: i64,
 }
 
@@ -91,6 +92,7 @@ impl Default for MockConfig {
             source: "fixture".into(),
             numeric_ids: false,
             variable_ids: BTreeMap::new(),
+            extra_hourly_values: BTreeMap::new(),
             utc_offset_seconds: 3600,
         }
     }
@@ -139,6 +141,7 @@ impl FixtureHour {
                     0.0
                 }
             })),
+            "wind_shear" => Some((self.wind_gust_ms - self.wind_speed_ms).max(0.0)),
             "wave_h" => Some(
                 self.wave_h
                     .unwrap_or_else(|| (0.6 + self.wind_speed_ms * 0.13).clamp(0.6, 2.4)),
@@ -148,7 +151,7 @@ impl FixtureHour {
     }
 }
 
-const CANONICAL: [&str; 10] = [
+const CANONICAL: [&str; 11] = [
     "wind_speed_ms",
     "wind_gust_ms",
     "lightning_probability_pct",
@@ -159,9 +162,10 @@ const CANONICAL: [&str; 10] = [
     "snowfall_cm_h",
     "icing_idx",
     "wave_h",
+    "wind_shear",
 ];
 
-const OPAQUE: [&str; 10] = [
+const OPAQUE: [&str; 11] = [
     "ws100",
     "gust",
     "lpi",
@@ -172,9 +176,10 @@ const OPAQUE: [&str; 10] = [
     "snow",
     "icing_idx",
     "wave_h",
+    "shear",
 ];
-const NUMERIC: [&str; 10] = [
-    "101", "102", "103", "104", "105", "106", "107", "108", "201", "202",
+const NUMERIC: [&str; 11] = [
+    "101", "102", "103", "104", "105", "106", "107", "108", "201", "202", "203",
 ];
 
 impl MockConfig {
@@ -517,6 +522,13 @@ fn render_response(
                     "precipitation_mm_h" => number * config.precip_interval_hours,
                     _ => number,
                 }).map(Value::from).unwrap_or(Value::Null);
+                if let Some(sample) = config
+                    .extra_hourly_values
+                    .get(*canonical)
+                    .and_then(|samples| samples.get(&hour.local_time.hour().to_string()))
+                {
+                    value = json!(sample);
+                }
                 if config.fault == Fault::MissingHour && index == 3 && (*canonical == "wind_speed_ms" || *canonical == "temperature_2m_c") { value = Value::Null; }
                 row.insert(id.clone(), value);
             }
