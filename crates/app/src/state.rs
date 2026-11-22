@@ -37,6 +37,32 @@ use nsh_core::prelude::*;
 
 use crate::{ios_notif, net, store};
 
+// Mirrors ToolContext's fields so call sites share one construction path.
+#[allow(clippy::too_many_arguments)]
+fn build_tool_context<'a>(
+    sites: &'a [Site],
+    forecasts: &'a BTreeMap<String, ForecastSeries>,
+    default_site_id: &'a str,
+    default_task_id: &'a TaskId,
+    tasks: &'a TasksConfig,
+    role: Role,
+    locale: LocaleCode,
+    today: chrono::NaiveDate,
+    eval_options: EvalOptions,
+) -> ToolContext<'a> {
+    ToolContext {
+        sites,
+        forecasts,
+        default_site_id,
+        default_task_id,
+        tasks,
+        role,
+        locale,
+        today,
+        eval_options,
+    }
+}
+
 pub const EMBEDDED_EN_TOML: &str = include_str!("../locales/en.toml");
 pub const EMBEDDED_DE_TOML: &str = include_str!("../locales/de.toml");
 pub const EMBEDDED_ES_TOML: &str = include_str!("../locales/es.toml");
@@ -1321,17 +1347,17 @@ impl AppStore {
         };
 
         let run_offline = || {
-            let ctx = ToolContext {
-                sites: &known_sites,
-                forecasts: &forecasts_map,
-                default_site_id: &site.id,
-                default_task_id: &current_task,
-                tasks: &tasks,
+            let ctx = build_tool_context(
+                &known_sites,
+                &forecasts_map,
+                &site.id,
+                &current_task,
+                &tasks,
                 role,
                 locale,
                 today,
-                eval_options: eval_opts,
-            };
+                eval_opts,
+            );
             offline_copilot_answer(&trimmed, &ctx, &history_snapshot, &[], None)
         };
 
@@ -1353,17 +1379,17 @@ impl AppStore {
         } else {
             cfg.model.trim().to_owned()
         };
-        let context = preload_copilot_context(&ToolContext {
-            sites: &known_sites,
-            forecasts: &forecasts_map,
-            default_site_id: &site.id,
-            default_task_id: &current_task,
-            tasks: &tasks,
+        let context = preload_copilot_context(&build_tool_context(
+            &known_sites,
+            &forecasts_map,
+            &site.id,
+            &current_task,
+            &tasks,
             role,
             locale,
             today,
-            eval_options: eval_opts,
-        });
+            eval_opts,
+        ));
         let system = build_copilot_system_prompt(
             role,
             locale,
@@ -1405,17 +1431,17 @@ impl AppStore {
                         let http_req = match proto.build_tool_request(&cfg, &turn_req) {
                             Ok(req) => req,
                             Err(err) => {
-                                let ctx = ToolContext {
-                                    sites: &known_sites,
-                                    forecasts: &forecasts_map,
-                                    default_site_id: &site.id,
-                                    default_task_id: &current_task,
-                                    tasks: &tasks,
+                                let ctx = build_tool_context(
+                                    &known_sites,
+                                    &forecasts_map,
+                                    &site.id,
+                                    &current_task,
+                                    &tasks,
                                     role,
                                     locale,
                                     today,
-                                    eval_options: eval_opts,
-                                };
+                                    eval_opts,
+                                );
                                 break driver.fail_offline(&err.to_string(), |reason, recs, q| {
                                     offline_copilot_answer(
                                         q,
@@ -1435,17 +1461,17 @@ impl AppStore {
                                 });
                         match parsed {
                             Ok(model_turn) => {
-                                let ctx = ToolContext {
-                                    sites: &known_sites,
-                                    forecasts: &forecasts_map,
-                                    default_site_id: &site.id,
-                                    default_task_id: &current_task,
-                                    tasks: &tasks,
+                                let ctx = build_tool_context(
+                                    &known_sites,
+                                    &forecasts_map,
+                                    &site.id,
+                                    &current_task,
+                                    &tasks,
                                     role,
                                     locale,
                                     today,
-                                    eval_options: eval_opts,
-                                };
+                                    eval_opts,
+                                );
                                 let calls: Vec<CopilotToolCall> = model_turn
                                     .tool_calls
                                     .into_iter()
@@ -1471,17 +1497,17 @@ impl AppStore {
                                 );
                             }
                             Err(err) => {
-                                let ctx = ToolContext {
-                                    sites: &known_sites,
-                                    forecasts: &forecasts_map,
-                                    default_site_id: &site.id,
-                                    default_task_id: &current_task,
-                                    tasks: &tasks,
+                                let ctx = build_tool_context(
+                                    &known_sites,
+                                    &forecasts_map,
+                                    &site.id,
+                                    &current_task,
+                                    &tasks,
                                     role,
                                     locale,
                                     today,
-                                    eval_options: eval_opts,
-                                };
+                                    eval_opts,
+                                );
                                 break driver.fail_offline(&err, |reason, recs, q| {
                                     offline_copilot_answer(
                                         q,
@@ -1527,17 +1553,17 @@ impl AppStore {
                 let offline = offline_advisor::explain_what_if(&result, locale);
                 let known_sites = store.sites.get_untracked();
                 let forecasts_map = store.build_forecasts_map();
-                let ctx = ToolContext {
-                    sites: &known_sites,
-                    forecasts: &forecasts_map,
-                    default_site_id: &parsed.site,
-                    default_task_id: &parsed.task,
-                    tasks: &tasks,
+                let ctx = build_tool_context(
+                    &known_sites,
+                    &forecasts_map,
+                    &parsed.site,
+                    &parsed.task,
+                    &tasks,
                     role,
                     locale,
-                    today: planned.start.date(),
-                    eval_options: eval_opts,
-                };
+                    planned.start.date(),
+                    eval_opts,
+                );
                 let (tool_name, tool_args) = match parsed.intent {
                     WhatIfIntentKind::EarliestWindow => (
                         "find_windows",
