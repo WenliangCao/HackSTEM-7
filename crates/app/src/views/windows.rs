@@ -12,9 +12,8 @@ use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
-    collapsible_region, collapsible_trigger, empty_state, grouped_card, list_divider,
-    section_title, segmented_container, segmented_option, single_choice_chip, single_choice_group,
-    status_badge,
+    empty_state, grouped_card, hour_disclosure_section, list_divider, section_title,
+    segmented_container, segmented_option, single_choice_chip, single_choice_group, status_badge,
 };
 use crate::ui::icons::{Icon, dynamic_icon_tile, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
@@ -267,103 +266,81 @@ fn hour_row(
 
     view()
         .child(when(move || index.get() > 0, list_divider))
-        .child(collapsible_region(
+        .child(hour_disclosure_section(
             selected,
-            collapsible_trigger(
-                selected,
-                &trigger_id,
-                move || {
-                    let time = if hour.with(|hour| hour.is_now) {
-                        format!("{} · {}", t!("windows_now"), time.format("%H:%M"))
-                    } else {
-                        time.format("%H:%M").to_string()
-                    };
-                    let summary = hour.with(|hour| hour_summary(hour, store.locale.get()));
-                    Some(format!("{time} · {} · {summary}", status_label(status())).into())
-                },
-                move || {
-                    let index = index.get_untracked();
-                    store
-                        .selected_hour_index
-                        .update(|selected| *selected = (*selected != Some(index)).then_some(index));
-                },
-                view()
-                    .min_h(px(56.0))
-                    .px_4()
-                    .py(px(8.0))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(14.0))
-                    .bg(move || {
-                        if hour.with(|hour| hour.is_now) || selected() {
-                            theme().accent
+            move || hour.with(|hour| hour.is_now) || selected(),
+            &trigger_id,
+            move || {
+                let time = if hour.with(|hour| hour.is_now) {
+                    format!("{} · {}", t!("windows_now"), time.format("%H:%M"))
+                } else {
+                    time.format("%H:%M").to_string()
+                };
+                let summary = hour.with(|hour| hour_summary(hour, store.locale.get()));
+                Some(format!("{time} · {} · {summary}", status_label(status())).into())
+            },
+            move || {
+                let index = index.get_untracked();
+                store
+                    .selected_hour_index
+                    .update(|selected| *selected = (*selected != Some(index)).then_some(index));
+            },
+            view()
+                .child(
+                    text(move || {
+                        if hour.with(|hour| hour.is_now) {
+                            t!("windows_now")
                         } else {
-                            theme().card
+                            time.format("%H:%M").to_string()
                         }
                     })
-                    .child(
-                        text(move || {
-                            if hour.with(|hour| hour.is_now) {
-                                t!("windows_now")
-                            } else {
-                                time.format("%H:%M").to_string()
-                            }
-                        })
-                        .w(px(48.0))
-                        .flex_shrink_0()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground)
-                        .tabular_nums(),
-                    )
-                    .child(dynamic_icon_tile(
-                        move || match status() {
-                            MetricStatus::Ok => Icon::CircleCheck,
-                            MetricStatus::Warn => Icon::TriangleAlert,
-                            MetricStatus::Exceeded => Icon::OctagonX,
-                        },
-                        16.0,
-                        30.0,
-                        9.0,
-                        move || metric_tone(status()).surface,
-                        move || metric_tone(status()).on_surface,
-                    ))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(1.0))
-                            .child(
-                                text(move || status_label(status()))
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || metric_tone(status()).on_surface),
-                            )
-                            .child(
-                                text(move || {
-                                    hour.with(|hour| hour_summary(hour, store.locale.get()))
-                                })
+                    .w(px(48.0))
+                    .flex_shrink_0()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground)
+                    .tabular_nums(),
+                )
+                .child(dynamic_icon_tile(
+                    move || match status() {
+                        MetricStatus::Ok => Icon::CircleCheck,
+                        MetricStatus::Warn => Icon::TriangleAlert,
+                        MetricStatus::Exceeded => Icon::OctagonX,
+                    },
+                    16.0,
+                    30.0,
+                    9.0,
+                    move || metric_tone(status()).surface,
+                    move || metric_tone(status()).on_surface,
+                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .gap(px(1.0))
+                        .child(
+                            text(move || status_label(status()))
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || metric_tone(status()).on_surface),
+                        )
+                        .child(
+                            text(move || hour.with(|hour| hour_summary(hour, store.locale.get())))
                                 .text_size(px(13.0))
                                 .text_color(move || theme().muted_foreground)
                                 .tabular_nums(),
-                            ),
-                    )
-                    .child(dynamic_icon_view(
-                        move || {
-                            if selected() {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            }
-                        },
-                        16.0,
-                        text_subtle,
-                    )),
-            )
-            .transition_colors()
-            .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
-            .hover(|style| style.bg(move || theme().accent))
-            .active(|style| style.bg(move || theme().secondary))
-            .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring)),
+                        ),
+                )
+                .child(dynamic_icon_view(
+                    move || {
+                        if selected() {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        }
+                    },
+                    16.0,
+                    text_subtle,
+                )),
             hour_details(store, hour),
         ))
 }

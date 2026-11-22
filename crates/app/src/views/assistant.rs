@@ -659,6 +659,30 @@ mod tests {
                 .test_id("push-assistant-verdict-only-fixture")
                 .min_h(px(44.0)),
             )
+            .child(
+                app_button(
+                    "Add no-go and neutral verdict fixture",
+                    ButtonVariant::Secondary,
+                    move || {
+                        let close_match = "No-go · Blade repair · Thu 2026-12-03 15:00–22:00 because the crew window changed.";
+                        store.push_chat_with_verdict_lines(
+                            false,
+                            close_match.to_owned(),
+                            "offline".into(),
+                            Some(Action::NoGo),
+                            ChatMessageDetails {
+                                verdict_lines: vec![
+                                    "No-go · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
+                                    "No forecast is available for the requested period".into(),
+                                ],
+                                ..ChatMessageDetails::default()
+                            },
+                        );
+                    },
+                )
+                .test_id("push-assistant-no-go-neutral-fixture")
+                .min_h(px(44.0)),
+            )
             .child(assistant_view())
     }
 
@@ -882,6 +906,31 @@ mod tests {
         app.wait_for("text:WAIT")?;
         assert!(!app.shows("id:assistant-msg-text-1"));
         assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_renders_no_go_neutral_verdict_and_preserves_similar_body_text()
+    -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(402.0), px(874.0));
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-no-go-neutral-fixture")?;
+
+        app.wait_for("text:NO-GO")?;
+        app.wait_for("text:INFO")?;
+        app.wait_for(
+            "text:No-go · Blade repair · Thu 2026-12-03 15:00–22:00 because the crew window changed.",
+        )?;
+        assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
+        assert!(app.screen().matches("id:assistant-verdict-line-1-1")?);
+        assert!(app.screen().matches("id:assistant-msg-text-1")?);
         Ok(())
     }
 

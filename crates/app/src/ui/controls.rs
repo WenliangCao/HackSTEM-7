@@ -349,14 +349,16 @@ pub fn collapsible_section(
     collapsible_region(move || expanded.get(), trigger, content)
 }
 
-pub fn collapsible_trigger(
+pub fn hour_disclosure_section(
     expanded: impl Fn() -> bool + Copy + 'static,
+    highlighted: impl Fn() -> bool + Copy + 'static,
     test_id: &str,
     accessibility_label: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_press: impl Fn() + 'static,
-    content: impl IntoElement,
-) -> View {
-    view()
+    trigger_content: impl IntoElement,
+    reveal_content: impl IntoElement,
+) -> impl IntoElement {
+    let trigger = view()
         .test_id(test_id)
         .role(AccessibilityRole::Button)
         .optional_label(accessibility_label)
@@ -366,7 +368,27 @@ pub fn collapsible_trigger(
             ..AccessibilityState::default()
         })
         .on_press(on_press)
-        .child(content)
+        .min_h(px(56.0))
+        .px_4()
+        .py(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap(px(14.0))
+        .bg(move || {
+            if highlighted() {
+                theme().accent
+            } else {
+                theme().card
+            }
+        })
+        .transition_colors()
+        .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
+        .hover(|style| style.bg(move || theme().accent))
+        .active(|style| style.bg(move || theme().secondary))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(trigger_content);
+
+    collapsible_region(expanded, trigger, reveal_content)
 }
 
 pub fn collapsible_region(
