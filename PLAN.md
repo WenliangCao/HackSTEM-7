@@ -1,5 +1,7 @@
 # HackSTEM Field Safety Assistant — Pure Rust + NSH 架构与实施计划
 
+> **当前状态优先级**：第 9 节是当前实现与验证快照；第 4、8 节保留初始架构和路线图。成本与性能的最新结论见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+
 > **核心命题**：*Can I safely perform this task, at this place, at this time?*
 > **技术栈**：全 Rust（`Cargo Workspace` + `longbridge/nsh` 0.6.1 原生 UI 框架；目标平台 **iOS 15.0+（主演示）/ Android 8.0 API 26+ / macOS（开发迭代）**，最低系统版本沿用 NSH 默认不提高，不做 Web 端）
 > **目标成熟度**：直冲官方 **Level 4（Resilient / Offline Alerting + AI Decision Support）**
@@ -39,7 +41,7 @@
     4. 使用的离线缓存超过新鲜度阈值（默认 6 h，可配置）。
   - **Low**：计划时段全段达标、无变量进入 warn 带、窗口后 2 h 内无超限、数据新鲜。
 - `Site access` 任务的“连续时长”即整个计划时段长度。
-- 示例阈值以 slides 第 20 页为准：风 < 10 m/s、阵风 < 12 m/s、雷电概率 < 5%、降水 < 1 mm/h、**2 m 温度 > 5 °C**（transcript 误听为 −5）、相对湿度 < 95%。
+- Presentation PDF 第 20 页和 workshop transcript 都将示例温度阈值写为 **2 m 温度 > −5 °C**；`config/tasks.toml` 当前 delamination 示例却配置为 **> 5 °C**。这是来源与配置间尚未解决的差异，不能把任一值当作主办方最终阈值；比赛当天应以主办方正式任务阈值为准。PDF 示例的其他值为风 < 10 m/s、阵风 < 12 m/s、雷电概率 < 5%、降水 < 1 mm/h、相对湿度 < 95%。
 
 ### 1.3 评委 6 项评分标准与本方案的对应设计
 
@@ -169,62 +171,22 @@ timeout_secs = 20
 
 ```text
 HackSTEM-7/
-├── Cargo.toml                      # Cargo Workspace (edition 2024)
-├── PLAN.md
-├── config/                         # 通过 include_str! 编译进 app
-│   ├── app.toml                    # 默认数据源、AI 协议、缓存策略
-│   ├── providers.toml              # MyWeather&Energy endpoint / 鉴权 / 变量 ID 映射 / 单位
-│   ├── sites.toml                  # 风场清单（经纬度 + 时区）
-│   └── tasks.toml                  # 2 角色 × 6 任务的阈值与连续窗口
+├── Cargo.toml
+├── config/{app,providers,sites,tasks}.toml
 ├── fixtures/
-│   └── hardegsen_demo.json         # 离线演示数据（上午安全、14:00 后雷电升高）
-└── crates/
-    ├── core/                       # 纯 Rust 领域与决策引擎（无 UI / 无网络 / 无 IO）
-    │   └── src/
-    │       ├── model.rs            # Role, TaskId, Site(tz), HourlyWeather, RiskLevel, Action
-    │       ├── config.rs           # toml 解析与校验
-    │       ├── evaluator.rs        # 逐小时判定 + 连续窗口搜索 + 余量评分 + Go/Delay/NoGo 规则
-    │       ├── what_if.rs          # 改期 / 最早窗口 / 单人双任务串联
-    │       ├── intent.rs           # LLM 意图 JSON 的类型与校验
-    │       ├── cache.rs            # 缓存新鲜度与降级状态计算（纯逻辑）
-    │       ├── alerts.rs           # 从预报生成告警时间线（供离线预置告警与模拟 Alert Service 共用）
-    │       ├── sms.rs              # ≤160 字符应急 SMS 编码器
-    │       └── offline_advisor.rs  # 多语言确定性解释器
-    ├── providers/                  # 纯函数适配器：构造请求 + 解析响应，不做 IO
-    │   └── src/
-    │       ├── weather/
-    │       │   ├── mod.rs          # WeatherProvider trait
-    │       │   ├── open_meteo.rs   # 含 wind_speed_unit=ms、ICON-D2 LPI 映射与回退
-    │       │   ├── fixture.rs
-    │       │   └── my_weather_energy.rs # 按 brief 10.4 请求格式预写
-    │       └── ai/
-    │           ├── mod.rs          # AiProtocol trait + AiConfig
-    │           ├── openai_chat.rs
-    │           ├── openai_responses.rs
-    │           ├── anthropic.rs
-    │           ├── gemini.rs
-    │           └── prompt.rs       # 意图解析 Prompt + 角色化解释 Prompt
-    └── app/                        # NSH 0.6.1 原生 UI（iOS / Android / macOS）
-        ├── Cargo.toml
-        ├── locales/                # NSH 要求放在 app crate 的 Cargo.toml 旁边
-        │   ├── en.toml
-        │   ├── de.toml
-        │   └── es.toml
-        ├── src/
-        │   ├── lib.rs              # NSH Root / App
-        │   ├── main.rs             # macOS 本地预览入口
-        │   ├── net.rs              # 统一用 nsh_core::prelude::fetch 执行 providers 构造的请求
-        │   ├── store.rs            # 用 NSH storage 持久化预报缓存与设置
-        │   ├── state.rs            # 响应式状态（角色、风场、任务、离线开关、AI 配置）
-        │   ├── theme.rs            # 高对比度户外配色（绿/琥珀/红）
-        │   └── views/
-        │       ├── top_bar.rs      # 风场、角色(24h/7d)、网络状态胶囊、语言切换
-        │       ├── decision.rs     # Tab 1: 主决策屏
-        │       ├── windows.rs      # Tab 2: 24h 条带 / 7d 矩阵
-        │       ├── assistant.rs    # Tab 3: What-if
-        │       ├── alerts.rs       # Tab 4: 告警流 + 缓存状态 + 模拟 Alert Service
-        │       └── settings.rs     # AI(协议/URL/Key/Model)、天气源、模拟离线
-        └── tests/                  # nsh-testing 无头 UI 测试（cargo test）
+│   ├── ai_eval/{questions.json,results/}
+│   ├── ai_replays/{standard_10_recorded,standard_10_synthetic}.json
+│   ├── hardegsen_demo.json
+│   └── sample_cases.json
+├── crates/
+│   ├── core/src/       # model, config, evaluator, tools, tool_types, agent, planner,
+│   │                   # what_if, intent, offline_intent, offline_advisor, cache,
+│   │                   # alerts, briefing, sms
+│   ├── providers/src/  # http, error; weather/{mod,fixture,open_meteo,my_weather_energy};
+│   │                   # ai/{mod,tools,prompt,openai_chat,openai_responses,anthropic,gemini}
+│   ├── devtools/src/   # mwe_mock, mwe_probe, thresholds_import, llm_mock, check_cases
+│   └── app/src/        # state, store, net, deeplink, ios_notif, ui/*, views/*
+└── docs/               # challenge sources, deployment, next-phase plan
 ```
 
 ### 4.1 NSH 0.6.1 使用要点（已对照 nsh.dev 文档）
@@ -343,6 +305,6 @@ HackSTEM-7/
 | **P1-E 按角色区分告警** | ✅ 已完成 | `crates/core/src/alerts.rs` 新增 `RoleAlertCopy`、`format_role_alert_copy` 与 `generate_role_aware_alert_timeline`（三语确定性模板：技术员“立即下撤”，经理“改期任务，影响 N 名技术员”且经理徽章支持三语班组单复数）；`crates/providers/src/ai/prompt.rs` 新增 `build_alert_polish_prompt`；`crates/app` 接入告警页角色区分与可选在线防幻觉润色，保留同时间戳合并原因。 |
 | **P1-F 06:00 离线每日简报** | ✅ 已完成 | `crates/core/src/briefing.rs` 基于本地缓存生成每日 06:00 简报（技术员“今天能不能干”、经理“本周计划状态/变化”及 7 天预置日程），`crates/app/src/ios_notif.rs` 新增 `sync_daily_briefing_notifications` 预置 iOS 06:00 本地定时通知，告警页新增离线每日简报卡片。 |
 | **P1-G `check-cases` 用例批量检查** | ✅ 已完成 | `crates/devtools` 新增 `check-cases` CLI 与 `fixtures/sample_cases.json`（8/8 实测全绿），支持自定义 `--forecast`/`--tasks`/`--sites`、Markdown 对照表与 JSON 输出、详细不一致诊断及失败非零退出码。 |
-| **P1-H 部署与成本方案** | 部署方案完成，成本待真模型验证 | `docs/DEPLOYMENT.md` 说明端侧安全内核、轻量 Serverless 中继和按站点每小时缓存预报。P0-B 合成夹具的 **2,834.1 tokens/次**、每千次提问成本（推荐档 **€0.43** / 高推理档 **€2.37**）和各规模月度费用均为估算，待真模型验证。文档附 Pitch `[€__]` 填表清单。 |
+| **P1-H 部署与成本方案** | 部署方案完成；真模型使用量已实测；具体模型费用待选定 endpoint 定价 | `docs/DEPLOYMENT.md` 记录真模型均值约 15,300 input / 140 output tokens、6.3–6.6 s（安全闸门评测 5.4–7.5 s）。旧合成估算 2,834.1 tokens/次、€0.43 / €2.37 仅保留为历史对比，不能用于 pitch。成本须按选定 endpoint 的 input/output 与缓存价重新计算。 |
 | **C1–C3 清理、格式化与 NSH 官方组件迁移** | ✅ 已完成（Android + iOS 验收通过） | C1 清理全部 45 个 `t3/*` 历史分支与工作目录；C2 完成全仓 `cargo fmt --all`（`0e8bac5`）并采集 Android 15 26 张亮/暗基准截图；C3a 通过 `crates/app/src/ui/controls.rs` 将 6 处单选组（`windows.rs` 24h/7d 与班组 1/2/3、`settings.rs` 语言/角色/AI 协议/天气源）统一迁移至官方 `nsh_base::RadioGroup` / `Radio`（`1a67ca4`，同时暴露 `checked` 与 `selected` 供读屏播报“已选中”并支持方向键切换）；C3b 在 `ui/controls.rs` 封装统一 `collapsible_section` / `disclosure_trigger`（`nsh_base::Collapsible` + `reveal(true)` + `Spring::new(FAST_MS)`），替换 `decision.rs` 与 `settings.rs` 指定的 4 处展开收起并同步更新 `crates/app/DESIGN.md` 控件清单与 Motion Inventory（`19d90eb`）。全量 `cargo test`、`cargo clippy`、`cargo fmt --check` 通过；C3a/C3b 各自 26 张 Android 15 亮/暗截图与 `0e8bac5` 基准正文区域零像素差异（仅状态栏时钟变化）。后续待单独立项评估 `windows.rs` 逐小时详情行迁移至官方展开组件。 |
 | **iOS 验收 `fb455b6`** | ✅ 通过 | Devin：iPhone 18 Pro 模拟器 / iOS 27.0，26 张截图（含 Copilot 离线问答、llm-mock 工具卡片、追问、周计划 Why）全部正常；启动 688 ms，内存 footprint 22 MB，`.app` 43.1 MB。结果在 `origin/verify/fb455b6`。 |
