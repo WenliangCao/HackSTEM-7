@@ -8,8 +8,11 @@ Keep the mock, Open-Meteo fallback, and both test devices available throughout. 
 2. **Probe the API** (about 2 minutes), saving the suggested mapping for review:
 
    ```sh
-   cargo run -p hackstem-devtools --bin mwe-probe -- --endpoint 'https://HOST/forecast' --auth-header 'Authorization' --auth-value "$MWE_API_TOKEN" --site hardegsen --out-toml /tmp/mwe-probe.toml
+   : "${MWE_API_KEY:?Set MWE_API_KEY securely in the shell environment first}"
+   cargo run -p hackstem-devtools --bin mwe-probe -- --endpoint 'https://HOST/forecast' --auth-header 'Authorization' --site hardegsen --out-toml /tmp/mwe-probe.toml
    ```
+
+   `mwe-probe` reads `MWE_API_KEY` when an auth header is configured. Use `--auth-env <VAR>` to select another environment variable. The legacy `--auth-value` option is deprecated and prints a warning.
 
    Confirm response shape, timestamp field/format, units, horizon, and each suggested mapping. Do not accept numeric-only guesses without comparing sample ranges to the organizer's variable catalogue.
 3. **Review and write the MWE mapping**: compare every suggested variable and unit with the organizer catalogue and sample ranges. Edit `/tmp/mwe-probe.toml` to correct mappings, add every organizer extra variable under `[my_weather_energy.variables.extra]`, and set verified units. Save the reviewed file as `/tmp/mwe.toml`.
@@ -41,7 +44,7 @@ Keep the mock, Open-Meteo fallback, and both test devices available throughout. 
 
 | Symptom | Check | Action |
 |---|---|---|
-| HTTP 401 | Header spelling, token prefix, whitespace, token expiry | Re-run `mwe-probe` with the exact organizer header/value; keep secrets out of logs and commits. |
+| HTTP 401 | Header spelling, token prefix, whitespace, token expiry | Set the exact credential in `MWE_API_KEY` (or the variable named by `--auth-env`) and retry; keep secrets out of logs and commits. |
 | Implausible values | Wind (`m/s`, `km/h`, `knots`), temperature (`C`, `K`, `F`), lightning (`%` or `0-1`), precipitation accumulation interval | Compare probe samples with the organizer's documentation; correct `[my_weather_energy.units]`, then re-import on both devices. |
 | Required variable absent | Empty `variables: []` response, variable ID spelling, nulls and horizon | Ask the organizer to confirm the ID/data availability; map the exact ID and confirm it is present for all needed hours. |
 | Nested/columnar data not parsed | Probe's detected shape versus adapter build | Confirm the adapter version includes the reported shape; capture a redacted response sample and switch to mock/offline fallback until fixed. |

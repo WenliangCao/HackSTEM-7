@@ -14,7 +14,8 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut endpoint = None;
     let mut auth_header = String::new();
-    let mut auth_value = String::new();
+    let mut auth_env = None;
+    let mut legacy_auth_value = None;
     let mut lat = 51.65;
     let mut lon = 9.83;
     let mut days = 7;
@@ -34,7 +35,8 @@ fn run() -> Result<(), String> {
         match args[index].as_str() {
             "--endpoint" => endpoint = Some(value(&mut index)?.to_owned()),
             "--auth-header" => auth_header = value(&mut index)?.to_owned(),
-            "--auth-value" => auth_value = value(&mut index)?.to_owned(),
+            "--auth-env" => auth_env = Some(value(&mut index)?.to_owned()),
+            "--auth-value" => legacy_auth_value = Some(value(&mut index)?.to_owned()),
             "--site" => site = value(&mut index)?.to_owned(),
             "--lat" => lat = value(&mut index)?.parse().map_err(|_| "invalid latitude")?,
             "--lon" => {
@@ -49,7 +51,10 @@ fn run() -> Result<(), String> {
             "--out-deeplink" => out_deeplink = Some(value(&mut index)?.to_owned()),
             "--help" | "-h" => {
                 println!(
-                    "Usage: mwe-probe --endpoint <url> [--auth-header <name>] [--auth-value <value>] [--site hardegsen | --lat <n> --lon <n>] [--days <1..7>] [--out-toml <path>]"
+                    "Usage: mwe-probe --endpoint <url> [--auth-header <name>] [--auth-env <VAR>] [--site hardegsen | --lat <n> --lon <n>] [--days <1..7>] [--out-toml <path>]"
+                );
+                println!(
+                    "Authentication: reads MWE_API_KEY by default when --auth-header is set; override with --auth-env. --auth-value is deprecated."
                 );
                 println!(
                     "       mwe-probe --mwe-config <verified.toml> --out-forecast <forecast-series.json> [--out-deeplink <path>]"
@@ -80,6 +85,11 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let endpoint = endpoint.ok_or("--endpoint is required")?;
+    let auth_value = resolve_auth_value(
+        &auth_header,
+        auth_env.as_deref(),
+        legacy_auth_value.as_deref(),
+    )?;
     let report = probe(&endpoint, &auth_header, &auth_value, lat, lon, days)?;
     print_report(&report);
     if let Some(path) = out_toml {
@@ -87,4 +97,44 @@ fn run() -> Result<(), String> {
         println!("Wrote mapping TOML to {path}");
     }
     Ok(())
+}
+
+fn resolve_auth_value(
+    auth_header: &str,
+    auth_env: Option<&str>,
+    legacy_auth_value: Option<&str>,
+) -> Result<String, String> {
+    if auth_env.is_some() && legacy_auth_value.is_some() {
+        return Err("--auth-env and deprecated --auth-value cannot be used together".into());
+    }
+    if let Some(value) = legacy_auth_value {
+        eprintln!(
+            "warning: --auth-value is deprecated and may expose credentials in shell history; use MWE_API_KEY or --auth-env instead"
+        );
+        return Ok(value.to_owned());
+    }
+    if auth_env.is_none() && auth_header.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let variable = auth_env.unwrap_or("MWE_API_KEY");
+    std::env::var(variable)
+        .map_err(|_| format!("authentication environment variable {variable} is not set"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_auth_value;
+
+    #[test]
+    fn auth_value_is_read_from_the_selected_environment_variable() {
+        let expected = std::env::var("PATH").expect("test environment PATH");
+        let actual = resolve_auth_value("Authorization", Some("PATH"), None)
+            .expect("read selected environment variable");
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn auth_value_remains_optional_without_an_auth_header() {
+        assert_eq!(resolve_auth_value("", None, None).unwrap(), "");
+    }
 }

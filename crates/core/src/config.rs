@@ -1,5 +1,6 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
@@ -280,7 +281,7 @@ impl Default for MyWeatherEnergyUnits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct MyWeatherEnergyConfig {
     #[serde(default)]
     pub endpoint: String,
@@ -296,6 +297,21 @@ pub struct MyWeatherEnergyConfig {
     pub variables: MyWeatherEnergyVariables,
     #[serde(default)]
     pub units: MyWeatherEnergyUnits,
+}
+
+impl fmt::Debug for MyWeatherEnergyConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MyWeatherEnergyConfig")
+            .field("endpoint", &self.endpoint)
+            .field("auth_header", &self.auth_header)
+            .field("auth_value", &"***")
+            .field("time_unit", &self.time_unit)
+            .field("timestamp_field", &self.timestamp_field)
+            .field("variables", &self.variables)
+            .field("units", &self.units)
+            .finish()
+    }
 }
 
 impl Default for MyWeatherEnergyConfig {
@@ -495,5 +511,22 @@ mod tests {
         let providers = load_embedded_providers_config().expect("providers.toml");
         assert_eq!(providers.open_meteo.wind_speed_unit, "ms");
         assert_eq!(providers.open_meteo.lpi_breakpoints.len(), 7);
+    }
+
+    #[test]
+    fn my_weather_energy_config_debug_redacts_auth_value_and_keeps_fields() {
+        let config = MyWeatherEnergyConfig {
+            endpoint: "https://weather.example.test/forecast".into(),
+            auth_header: "Authorization".into(),
+            auth_value: "test-only-not-a-real-mwe-key".into(),
+            ..MyWeatherEnergyConfig::default()
+        };
+
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(&config.auth_value));
+        assert!(debug.contains("***"));
+        assert!(debug.contains("https://weather.example.test/forecast"));
+        assert!(debug.contains("Authorization"));
+        assert!(debug.contains(&config.timestamp_field));
     }
 }

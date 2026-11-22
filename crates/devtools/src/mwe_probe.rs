@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use chrono::{Duration, Utc};
 use serde_json::{Map, Value, json};
@@ -26,7 +27,7 @@ pub struct VariableReport {
     pub guessed_unit: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ProbeReport {
     pub shape: String,
     pub timestamp_field: String,
@@ -37,6 +38,25 @@ pub struct ProbeReport {
     pub variables: Vec<VariableReport>,
     pub toml: String,
     pub deeplink: String,
+    redacted_toml: String,
+    redacted_deeplink: String,
+}
+
+impl fmt::Debug for ProbeReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProbeReport")
+            .field("shape", &self.shape)
+            .field("timestamp_field", &self.timestamp_field)
+            .field("time_format", &self.time_format)
+            .field("hour_count", &self.hour_count)
+            .field("first_timestamp", &self.first_timestamp)
+            .field("last_timestamp", &self.last_timestamp)
+            .field("variables", &self.variables)
+            .field("toml", &self.redacted_toml)
+            .field("deeplink", &self.redacted_deeplink)
+            .finish()
+    }
 }
 
 pub fn probe_payload(
@@ -112,7 +132,7 @@ pub fn probe_payload(
             }
         })
         .collect();
-    let toml = generate_toml(
+    let toml = format_toml(
         endpoint,
         auth_header,
         auth_value,
@@ -120,10 +140,16 @@ pub fn probe_payload(
         &time_format,
         &variables,
     );
-    let deeplink = format!(
-        "fieldsafety://config?mwe={}",
-        encode_base64_url(toml.as_bytes())
+    let redacted_toml = format_toml(
+        endpoint,
+        auth_header,
+        "***",
+        &timestamp_field,
+        &time_format,
+        &variables,
     );
+    let deeplink = format_deeplink(&toml);
+    let redacted_deeplink = format_deeplink(&redacted_toml);
     Ok(ProbeReport {
         shape,
         timestamp_field,
@@ -134,6 +160,8 @@ pub fn probe_payload(
         variables,
         toml,
         deeplink,
+        redacted_toml,
+        redacted_deeplink,
     })
 }
 
@@ -425,7 +453,7 @@ fn guess_unit(canonical: &str, min: f64, max: f64) -> String {
     }
 }
 
-fn generate_toml(
+fn format_toml(
     endpoint: &str,
     auth_header: &str,
     auth_value: &str,
@@ -519,6 +547,13 @@ fn generate_toml(
     output
 }
 
+fn format_deeplink(toml: &str) -> String {
+    format!(
+        "fieldsafety://config?mwe={}",
+        encode_base64_url(toml.as_bytes())
+    )
+}
+
 fn toml_quote(text: &str) -> String {
     format!(
         "\"{}\"",
@@ -534,6 +569,11 @@ pub fn request(
     auth_header: &str,
     auth_value: &str,
 ) -> Result<Vec<u8>, String> {
+    if !auth_header.is_empty()
+        && (auth_header.contains(['\r', '\n']) || auth_value.contains(['\r', '\n']))
+    {
+        return Err("authentication header and value must not contain line breaks".into());
+    }
     if endpoint.starts_with("https://") {
         let mut command = Command::new("curl");
         command.args([
@@ -547,12 +587,27 @@ pub fn request(
             "-d",
             &body.to_string(),
         ]);
-        if !auth_header.is_empty() {
-            command.args(["-H", &format!("{auth_header}: {auth_value}")]);
-        }
-        let output = command.output().map_err(|error| error.to_string())?;
+        let output = if auth_header.is_empty() {
+            command.output().map_err(|error| error.to_string())?
+        } else {
+            command.args(["-H", "@-"]).stdin(Stdio::piped());
+            let mut child = command.spawn().map_err(|error| error.to_string())?;
+            let write_result = match child.stdin.take() {
+                Some(mut stdin) => writeln!(stdin, "{auth_header}: {auth_value}")
+                    .map_err(|error| error.to_string()),
+                None => Err("curl stdin is unavailable".to_owned()),
+            };
+            if let Err(error) = write_result {
+                let _ = child.wait();
+                return Err(error);
+            }
+            child
+                .wait_with_output()
+                .map_err(|error| error.to_string())?
+        };
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            let error = String::from_utf8_lossy(&output.stderr);
+            return Err(redact_auth_value(error.trim(), auth_value));
         }
         return Ok(output.stdout);
     }
@@ -593,12 +648,21 @@ pub fn request(
         .unwrap_or("")
         .to_owned();
     if !status.contains(" 200 ") {
+        let response_body = String::from_utf8_lossy(&response[split..]);
         return Err(format!(
             "server returned {status}: {}",
-            String::from_utf8_lossy(&response[split..])
+            redact_auth_value(&response_body, auth_value)
         ));
     }
     Ok(response[split..].to_vec())
+}
+
+fn redact_auth_value(text: &str, auth_value: &str) -> String {
+    if auth_value.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(auth_value, "***")
+    }
 }
 
 pub fn make_request_body(lat: f64, lon: f64, days: u32) -> Value {
@@ -606,8 +670,8 @@ pub fn make_request_body(lat: f64, lon: f64, days: u32) -> Value {
     json!({"from":now.timestamp_millis(),"to":(now + Duration::days(days.into())).timestamp_millis(),"coordinates":[{"lat":lat,"lon":lon}],"variables":[]})
 }
 
-pub fn print_report(report: &ProbeReport) {
-    println!(
+pub fn format_report(report: &ProbeReport) -> String {
+    let mut output = format!(
         "MWE probe: {} | {} | {} hours ({} → {})",
         report.shape,
         report.time_format,
@@ -615,9 +679,12 @@ pub fn print_report(report: &ProbeReport) {
         report.first_timestamp,
         report.last_timestamp
     );
-    println!("Timestamp field: {}\nVariables:", report.timestamp_field);
+    output.push_str(&format!(
+        "\nTimestamp field: {}\nVariables:\n",
+        report.timestamp_field
+    ));
     for variable in &report.variables {
-        println!(
+        output.push_str(&format!(
             "  {:<12} -> {:<30} sample={:?} min={:.3} max={:.3} nulls={} unit={}",
             variable.id,
             variable.canonical,
@@ -626,12 +693,18 @@ pub fn print_report(report: &ProbeReport) {
             variable.max,
             variable.null_count,
             variable.guessed_unit
-        );
+        ));
+        output.push('\n');
     }
-    println!(
-        "\nSuggested TOML:\n{}\nDeeplink:\n{}",
-        report.toml, report.deeplink
-    );
+    output.push_str(&format!(
+        "\nSuggested TOML:\n{}\nDeeplink (redacted; embedded auth_value=\"***\"):\n{}\n",
+        report.redacted_toml, report.redacted_deeplink
+    ));
+    output
+}
+
+pub fn print_report(report: &ProbeReport) {
+    print!("{}", format_report(report));
 }
 
 pub fn probe(
@@ -710,6 +783,8 @@ pub fn export_forecast(config_toml: &str, output: &Path) -> Result<usize, String
 mod tests {
     use super::*;
 
+    const TEST_AUTH_VALUE: &str = "test-only-not-a-real-mwe-key";
+
     #[test]
     fn probe_accepts_custom_csv_timestamp_field() {
         let body =
@@ -720,5 +795,59 @@ mod tests {
         assert_eq!(report.timestamp_field, "valid_at_x7");
         assert_eq!(report.time_format, "iso_offset");
         assert_eq!(report.hour_count, 2);
+    }
+
+    #[test]
+    fn formatted_probe_report_redacts_auth_value_from_toml_and_deeplink() {
+        let body = br#"[{"timestamp":"2026-12-03T08:00:00Z","wind_speed":6.2}]"#;
+        let report = probe_payload(
+            body,
+            "https://weather.example.test/forecast",
+            "Authorization",
+            TEST_AUTH_VALUE,
+        )
+        .expect("probe response");
+        let output = format_report(&report);
+        let toml_output = output
+            .split_once("Suggested TOML:\n")
+            .expect("printed TOML")
+            .1
+            .split_once("\nDeeplink ")
+            .expect("printed deeplink")
+            .0;
+        let deeplink_output = output
+            .split_once("\nDeeplink ")
+            .expect("printed deeplink")
+            .1;
+
+        assert!(report.toml.contains(TEST_AUTH_VALUE));
+        assert!(toml_output.contains("auth_value = \"***\""));
+        assert!(!toml_output.contains(TEST_AUTH_VALUE));
+        assert!(deeplink_output.contains("***"));
+        assert!(!deeplink_output.contains(TEST_AUTH_VALUE));
+
+        let link = deeplink_output.lines().last().expect("deeplink value");
+        let encoded = link.split_once("?mwe=").expect("MWE deeplink").1;
+        let decoded = String::from_utf8(
+            hackstem_core::config::decode_base64_flexible(encoded).expect("decode deeplink"),
+        )
+        .expect("deeplink TOML");
+        assert!(decoded.contains("auth_value = \"***\""));
+        assert!(!decoded.contains(TEST_AUTH_VALUE));
+
+        let debug = format!("{report:?}");
+        assert!(debug.contains("***"));
+        assert!(!debug.contains(TEST_AUTH_VALUE));
+    }
+
+    #[test]
+    fn request_diagnostics_redact_auth_value() {
+        let diagnostic = redact_auth_value(
+            "server echoed test-only-not-a-real-mwe-key in an error",
+            TEST_AUTH_VALUE,
+        );
+
+        assert!(diagnostic.contains("***"));
+        assert!(!diagnostic.contains(TEST_AUTH_VALUE));
     }
 }
