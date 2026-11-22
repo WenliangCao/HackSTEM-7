@@ -207,6 +207,7 @@ fn parse_csv(text: &str) -> Result<ParsedPayload, String> {
         .iter()
         .find(|header| is_timestamp(header))
         .cloned()
+        .or_else(|| headers.first().cloned())
         .ok_or("CSV has no recognizable timestamp column")?;
     let mut rows = Vec::new();
     for line in lines {
@@ -705,3 +706,19 @@ pub fn export_forecast(config_toml: &str, output: &Path) -> Result<usize, String
     Ok(count)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_accepts_custom_csv_timestamp_field() {
+        let body =
+            b"valid_at_x7,ws100\n2026-12-03T08:00:00+01:00,6.2\n2026-12-03T09:00:00+01:00,6.5\n";
+        let report = probe_payload(body, "http://127.0.0.1:8787/forecast", "", "")
+            .expect("custom timestamp CSV probe");
+        assert_eq!(report.shape, "csv");
+        assert_eq!(report.timestamp_field, "valid_at_x7");
+        assert_eq!(report.time_format, "iso_offset");
+        assert_eq!(report.hour_count, 2);
+    }
+}
