@@ -139,6 +139,7 @@ impl FixtureHour {
                     0.0
                 }
             })),
+            "wind_shear" => Some((self.wind_gust_ms - self.wind_speed_ms).max(0.0)),
             "wave_h" => Some(
                 self.wave_h
                     .unwrap_or_else(|| (0.6 + self.wind_speed_ms * 0.13).clamp(0.6, 2.4)),
@@ -148,7 +149,7 @@ impl FixtureHour {
     }
 }
 
-const CANONICAL: [&str; 10] = [
+const CANONICAL: [&str; 11] = [
     "wind_speed_ms",
     "wind_gust_ms",
     "lightning_probability_pct",
@@ -159,9 +160,10 @@ const CANONICAL: [&str; 10] = [
     "snowfall_cm_h",
     "icing_idx",
     "wave_h",
+    "wind_shear",
 ];
 
-const OPAQUE: [&str; 10] = [
+const OPAQUE: [&str; 11] = [
     "ws100",
     "gust",
     "lpi",
@@ -172,9 +174,10 @@ const OPAQUE: [&str; 10] = [
     "snow",
     "icing_idx",
     "wave_h",
+    "shear",
 ];
-const NUMERIC: [&str; 10] = [
-    "101", "102", "103", "104", "105", "106", "107", "108", "201", "202",
+const NUMERIC: [&str; 11] = [
+    "101", "102", "103", "104", "105", "106", "107", "108", "201", "202", "203",
 ];
 
 impl MockConfig {
