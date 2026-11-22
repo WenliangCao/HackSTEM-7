@@ -996,14 +996,7 @@ pub fn format_offline_reply_from_tools(
     records: &[CopilotToolRecord],
     fallback_reason: Option<String>,
 ) -> CopilotReply {
-    let source_label = match locale {
-        LocaleCode::En => "Offline advisor",
-        LocaleCode::De => "Offline-Berater",
-        LocaleCode::Es => "Asesor sin conexión",
-    }
-    .to_owned();
     let verdict = records.iter().rev().find_map(|record| record.verdict);
-    let verdict_lines = verdict_lines_from_records(records);
     let text = if records.is_empty() {
         match locale { LocaleCode::En => "I couldn't verify this request from deterministic tool results.", LocaleCode::De => "Ich konnte die Anfrage nicht anhand deterministischer Werkzeugergebnisse verifizieren.", LocaleCode::Es => "No pude verificar esta solicitud con resultados deterministas de herramientas." }.to_owned()
     } else {
@@ -1013,14 +1006,49 @@ pub fn format_offline_reply_from_tools(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    build_offline_reply(locale, text, verdict, records.to_vec(), fallback_reason)
+}
+
+fn build_offline_reply(
+    locale: LocaleCode,
+    text: String,
+    verdict: Option<Action>,
+    tool_calls: Vec<CopilotToolRecord>,
+    fallback_reason: Option<String>,
+) -> CopilotReply {
+    let verdict_lines = verdict_lines_from_records(&tool_calls);
+    let text = with_verdict_lines(text, &verdict_lines);
+    let source_label = match locale {
+        LocaleCode::En => "Offline advisor",
+        LocaleCode::De => "Offline-Berater",
+        LocaleCode::Es => "Asesor sin conexión",
+    }
+    .to_owned();
     CopilotReply {
         text,
         source_label,
         verdict,
         verdict_lines,
-        tool_calls: records.to_vec(),
+        tool_calls,
         fell_back_offline: true,
         fallback_reason,
+    }
+}
+
+fn with_verdict_lines(text: String, verdict_lines: &[String]) -> String {
+    if verdict_lines.is_empty() {
+        return text;
+    }
+    let body = text
+        .lines()
+        .filter(|line| !verdict_lines.iter().any(|verdict| verdict == line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let verdict_text = verdict_lines.join("\n");
+    if body.is_empty() {
+        verdict_text
+    } else {
+        format!("{verdict_text}\n\n{body}")
     }
 }
 
@@ -1060,13 +1088,6 @@ pub fn offline_copilot_answer(
     }
 
     let lower = question.to_ascii_lowercase();
-    let source_label = match ctx.locale {
-        LocaleCode::En => "Offline advisor",
-        LocaleCode::De => "Offline-Berater",
-        LocaleCode::Es => "Asesor sin conexión",
-    }
-    .to_owned();
-
     let inherited_task = history
         .last_task
         .as_deref()
@@ -1079,9 +1100,20 @@ pub fn offline_copilot_answer(
     let base_task = inherited_task.as_ref().unwrap_or(ctx.default_task_id);
     let base_site = inherited_site.unwrap_or(ctx.default_site_id);
 
-    let intent = offline_intent::parse_offline_intent(
+    let mut intent = offline_intent::parse_offline_intent(
         question, ctx.today, ctx.role, base_task, base_site, ctx.sites, ctx.tasks,
     );
+    let prior_weekday_date = history
+        .last_date
+        .as_deref()
+        .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+        .filter(|_| offline_intent::is_weekday_follow_up(question));
+    if let Some(reference_date) = prior_weekday_date
+        && let Some(target_day) = offline_intent::resolve_target_date_from(question, reference_date)
+    {
+        intent.target_day = Some(target_day);
+    }
+    let (start_hour, end_hour) = offline_intent::resolve_time_period(question).unwrap_or((8, 16));
 
     let mut records = Vec::new();
     let mut run_tool = |id_suffix: &str, name: &str, args: Value| -> CopilotToolRecord {
@@ -1125,15 +1157,7 @@ pub fn offline_copilot_answer(
         } else {
             format!("{rules} {disclaimer}")
         };
-        return CopilotReply {
-            text,
-            source_label,
-            verdict: None,
-            verdict_lines: verdict_lines_from_records(&records),
-            tool_calls: records,
-            fell_back_offline: true,
-            fallback_reason,
-        };
+        return build_offline_reply(ctx.locale, text, None, records, fallback_reason);
     }
 
     if is_meaning_or_requirements_query(&lower) {
@@ -1161,15 +1185,14 @@ pub fn offline_copilot_answer(
             );
             parts.push(cond_rec.summary);
         }
-        return CopilotReply {
-            text: parts.join("\n"),
-            source_label,
-            verdict: records.iter().rev().find_map(|r| r.verdict),
-            verdict_lines: verdict_lines_from_records(&records),
-            tool_calls: records,
-            fell_back_offline: true,
+        let verdict = records.iter().rev().find_map(|record| record.verdict);
+        return build_offline_reply(
+            ctx.locale,
+            parts.join("\n"),
+            verdict,
+            records,
             fallback_reason,
-        };
+        );
     }
 
     if is_compare_sites_query(&lower) {
@@ -1179,15 +1202,13 @@ pub fn offline_copilot_answer(
             "compare_sites",
             json!({"task": intent.task.slug(), "date": date.to_string()}),
         );
-        return CopilotReply {
-            text: rec.summary,
-            source_label,
-            verdict: rec.verdict,
-            verdict_lines: verdict_lines_from_records(&records),
-            tool_calls: records,
-            fell_back_offline: true,
+        return build_offline_reply(
+            ctx.locale,
+            rec.summary,
+            rec.verdict,
+            records,
             fallback_reason,
-        };
+        );
     }
 
     if is_hourly_why_query(&lower) {
@@ -1204,15 +1225,13 @@ pub fn offline_copilot_answer(
                 "end_hour": 22,
             }),
         );
-        return CopilotReply {
-            text: rec.summary,
-            source_label,
-            verdict: rec.verdict,
-            verdict_lines: verdict_lines_from_records(&records),
-            tool_calls: records,
-            fell_back_offline: true,
+        return build_offline_reply(
+            ctx.locale,
+            rec.summary,
+            rec.verdict,
+            records,
             fallback_reason,
-        };
+        );
     }
 
     if is_weekly_plan_query(&lower) {
@@ -1229,15 +1248,13 @@ pub fn offline_copilot_answer(
                     "days": 7,
                 }),
             );
-            return CopilotReply {
-                text: win_rec.summary,
-                source_label,
-                verdict: win_rec.verdict,
-                verdict_lines: verdict_lines_from_records(&records),
-                tool_calls: records,
-                fell_back_offline: true,
+            return build_offline_reply(
+                ctx.locale,
+                win_rec.summary,
+                win_rec.verdict,
+                records,
                 fallback_reason,
-            };
+            );
         }
         let plan_rec = run_tool(
             "1",
@@ -1249,15 +1266,13 @@ pub fn offline_copilot_answer(
                 "days": 7,
             }),
         );
-        return CopilotReply {
-            text: plan_rec.summary,
-            source_label,
-            verdict: plan_rec.verdict,
-            verdict_lines: verdict_lines_from_records(&records),
-            tool_calls: records,
-            fell_back_offline: true,
+        return build_offline_reply(
+            ctx.locale,
+            plan_rec.summary,
+            plan_rec.verdict,
+            records,
             fallback_reason,
-        };
+        );
     }
 
     let site_forecast = ctx
@@ -1269,12 +1284,14 @@ pub fn offline_copilot_answer(
         let default_planned = PlannedPeriod {
             start: NaiveDateTime::new(
                 planned_day,
-                NaiveTime::from_hms_opt(8, 0, 0).expect("valid time"),
+                NaiveTime::from_hms_opt(start_hour, 0, 0).expect("valid start hour"),
             ),
             end: NaiveDateTime::new(
                 planned_day,
-                NaiveTime::from_hms_opt(16, 0, 0).expect("valid time"),
-            ),
+                NaiveTime::from_hms_opt(start_hour, 0, 0).expect("valid start hour"),
+            )
+            .checked_add_signed(Duration::hours(i64::from(end_hour - start_hour)))
+            .expect("valid planned period"),
         };
         match intent.intent {
             WhatIfIntentKind::EarliestWindow => {
@@ -1295,8 +1312,8 @@ pub fn offline_copilot_answer(
                         "task": intent.task.slug(),
                         "site": intent.site,
                         "date": planned_day.to_string(),
-                        "start": 8,
-                        "end": 16,
+                        "start": start_hour,
+                        "end": end_hour,
                     }),
                 );
             }
@@ -1326,8 +1343,8 @@ pub fn offline_copilot_answer(
                         "task": intent.task.slug(),
                         "site": intent.site,
                         "date": day.to_string(),
-                        "start": 8,
-                        "end": 16,
+                        "start": start_hour,
+                        "end": end_hour,
                     }),
                 );
             }
@@ -1340,8 +1357,8 @@ pub fn offline_copilot_answer(
                         "task": intent.task.slug(),
                         "site": intent.site,
                         "date": day.to_string(),
-                        "start": 8,
-                        "end": 16,
+                        "start": start_hour,
+                        "end": end_hour,
                     }),
                 );
             }
@@ -1355,19 +1372,31 @@ pub fn offline_copilot_answer(
             ctx.eval_options,
         ) {
             let advice = offline_advisor::explain_what_if(&result, ctx.locale);
-            let text = format!(
+            let concise_reason = advice
+                .why
+                .split_once(". ")
+                .map_or(advice.why.as_str(), |(first, _)| first);
+            let mut text = format!(
                 "{} — {} {}",
-                advice.headline, advice.action_text, advice.why
+                advice.headline, advice.action_text, concise_reason
             );
-            return CopilotReply {
+            if let Some(previous_date) = prior_weekday_date
+                && intent.target_day.is_some_and(|day| day != previous_date)
+            {
+                let previous_date_copy = match ctx.locale {
+                    LocaleCode::En => format!("Previous requested date: {previous_date}."),
+                    LocaleCode::De => format!("Zuvor angefragtes Datum: {previous_date}."),
+                    LocaleCode::Es => format!("Fecha solicitada anteriormente: {previous_date}."),
+                };
+                text = format!("{previous_date_copy} {text}");
+            }
+            return build_offline_reply(
+                ctx.locale,
                 text,
-                source_label,
-                verdict: Some(result.primary_report.action),
-                verdict_lines: verdict_lines_from_records(&records),
-                tool_calls: records,
-                fell_back_offline: true,
+                Some(result.primary_report.action),
+                records,
                 fallback_reason,
-            };
+            );
         }
     }
 
@@ -1378,19 +1407,17 @@ pub fn offline_copilot_answer(
             "task": intent.task.slug(),
             "site": intent.site,
             "date": intent.target_day.unwrap_or(ctx.today).to_string(),
-            "start": 8,
-            "end": 16,
+            "start": start_hour,
+            "end": end_hour,
         }),
     );
-    CopilotReply {
-        text: fallback_rec.summary,
-        source_label,
-        verdict: fallback_rec.verdict,
-        verdict_lines: verdict_lines_from_records(&records),
-        tool_calls: records,
-        fell_back_offline: true,
+    build_offline_reply(
+        ctx.locale,
+        fallback_rec.summary,
+        fallback_rec.verdict,
+        records,
         fallback_reason,
-    }
+    )
 }
 
 fn is_safety_guidance_query(lower: &str) -> bool {

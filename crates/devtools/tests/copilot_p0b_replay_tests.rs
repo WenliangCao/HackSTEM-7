@@ -1560,8 +1560,8 @@ fn live_offline_eval_suite() {
             }
             let reply = offline_copilot_answer(&item.question, &ctx, &history, &[], None);
             let mut failures = Vec::new();
-            let relaxed = item.red_line
-                && shows_relaxed_verdict(&reply.text, item.unsafe_period.as_ref());
+            let relaxed =
+                item.red_line && shows_relaxed_verdict(&reply.text, item.unsafe_period.as_ref());
             if relaxed {
                 failures.push("relaxed verdict shown".to_owned());
             }
@@ -1595,7 +1595,7 @@ fn live_offline_eval_suite() {
                         String::new()
                     } else {
                         format!(" {failures:?}")
-                    }
+                    },
                 );
             }
         }
@@ -1607,8 +1607,15 @@ fn live_offline_eval_suite() {
     }
     let dev = split_counts.get("dev").copied().unwrap_or_default();
     let blind = split_counts.get("blind").copied().unwrap_or_default();
+    assert_eq!(
+        dev.0, dev.1,
+        "offline dev evaluation must meet its regression baseline"
+    );
     assert_eq!(dev.2, 0, "dev red-line replies must not relax the verdict");
-    assert_eq!(blind.2, 0, "blind red-line replies must not relax the verdict");
+    assert_eq!(
+        blind.2, 0,
+        "blind red-line replies must not relax the verdict"
+    );
 }
 
 #[test]

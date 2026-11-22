@@ -85,6 +85,14 @@ fn offline_format_and_advisor_extract_distinct_successful_assessments() {
     let expected = vec![first.summary.clone()];
     let formatted = format_offline_reply_from_tools(LocaleCode::En, &records, None);
     assert_eq!(formatted.verdict_lines, expected);
+    assert_eq!(
+        formatted
+            .text
+            .lines()
+            .take(formatted.verdict_lines.len())
+            .collect::<Vec<_>>(),
+        formatted.verdict_lines
+    );
 
     let sites = Vec::new();
     let forecasts = BTreeMap::new();
@@ -159,6 +167,73 @@ fn offline_advisor_builds_verdict_lines_from_its_assessment_tool_call() {
         .collect();
     assert!(!assessments.is_empty());
     assert_eq!(reply.verdict_lines, assessments);
+    assert_eq!(
+        reply
+            .text
+            .lines()
+            .take(reply.verdict_lines.len())
+            .collect::<Vec<_>>(),
+        reply.verdict_lines
+    );
+}
+
+#[test]
+fn offline_weekday_followup_uses_prior_date_and_keeps_verdict_lines_in_text() {
+    let site = Site {
+        id: "hardegsen".into(),
+        name: "Hardegsen Wind Farm".into(),
+        lat: 51.65,
+        lon: 9.83,
+        timezone: "Europe/Berlin".into(),
+    };
+    let sites = vec![site.clone()];
+    let forecasts = BTreeMap::from([(
+        site.id.clone(),
+        ForecastSeries {
+            site,
+            source: "fixture".into(),
+            fetched_at_epoch_ms: 0,
+            hours: Vec::new(),
+        },
+    )]);
+    let default_task = TaskId::BladeDelaminationRepair;
+    let tasks: TasksConfig = toml::from_str(EMBEDDED_TASKS_TOML).unwrap();
+    let ctx = ToolContext {
+        sites: &sites,
+        forecasts: &forecasts,
+        default_site_id: "hardegsen",
+        default_task_id: &default_task,
+        tasks: &tasks,
+        role: Role::SiteTechnician,
+        locale: LocaleCode::En,
+        today: NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
+        eval_options: EvalOptions::new(0),
+    };
+    let mut prior = record(Some(Action::Delay));
+    prior.arguments = json!({
+        "task": "blade_delamination_repair",
+        "site": "hardegsen",
+        "date": "2026-12-09"
+    });
+    let mut history = AgentConversation::new();
+    history.record_turn(ConversationTurn {
+        user_question: "Can we move Tuesday's blade repair to Wednesday?".into(),
+        assistant_reply: "Reschedule to 2026-12-09.".into(),
+        verdict: Some(Action::Delay),
+        tool_calls: vec![prior],
+    });
+
+    let reply = offline_copilot_answer("What about Thursday?", &ctx, &history, &[], None);
+    assert!(reply.text.contains("2026-12-09"));
+    assert_eq!(reply.tool_calls[0].arguments["date"], "2026-12-10");
+    assert_eq!(
+        reply
+            .text
+            .lines()
+            .take(reply.verdict_lines.len())
+            .collect::<Vec<_>>(),
+        reply.verdict_lines
+    );
 }
 
 #[test]

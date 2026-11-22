@@ -61,11 +61,19 @@ pub fn parse_offline_intent(
 
 /// Resolve an explicit date, relative day, or named weekday in a question.
 pub fn resolve_target_date(question: &str, today: NaiveDate) -> Option<NaiveDate> {
+    resolve_target_date_from(question, today)
+}
+
+/// Resolve a date relative to a contextual date, such as the date from a prior turn.
+pub fn resolve_target_date_from(question: &str, reference_date: NaiveDate) -> Option<NaiveDate> {
     let normalized = normalize(question);
     if let Some(date) = find_iso_date(question) {
         return Some(date);
     }
-    if let Some(date) = find_short_date(question, today) {
+    if let Some(date) = find_short_date(question, reference_date) {
+        return Some(date);
+    }
+    if let Some(date) = find_named_month_date(question, reference_date) {
         return Some(date);
     }
 
@@ -78,7 +86,7 @@ pub fn resolve_target_date(question: &str, today: NaiveDate) -> Option<NaiveDate
             "ubermorgen",
         ],
     ) {
-        return today.checked_add_days(chrono::Days::new(2));
+        return reference_date.checked_add_days(chrono::Days::new(2));
     }
 
     let next_week = contains_any(
@@ -94,34 +102,139 @@ pub fn resolve_target_date(question: &str, today: NaiveDate) -> Option<NaiveDate
     let weekday_matches = find_weekdays(question, &normalized);
     if next_week {
         if let Some((weekday, _)) = choose_weekday(question, &normalized, &weekday_matches) {
-            let next_monday_offset = 7_i64 - i64::from(today.weekday().num_days_from_monday());
+            let next_monday_offset =
+                7_i64 - i64::from(reference_date.weekday().num_days_from_monday());
             let weekday_offset = i64::from(weekday.num_days_from_monday());
-            return today.checked_add_signed(Duration::days(next_monday_offset + weekday_offset));
+            return reference_date
+                .checked_add_signed(Duration::days(next_monday_offset + weekday_offset));
         }
-        let days = 7_i64 - i64::from(today.weekday().num_days_from_monday());
-        return today.checked_add_signed(Duration::days(days));
+        let days = 7_i64 - i64::from(reference_date.weekday().num_days_from_monday());
+        return reference_date.checked_add_signed(Duration::days(days));
     }
 
     if let Some((weekday, explicit_next)) = choose_weekday(question, &normalized, &weekday_matches)
     {
-        let today_index = i64::from(today.weekday().num_days_from_monday());
+        let today_index = i64::from(reference_date.weekday().num_days_from_monday());
         let target_index = i64::from(weekday.num_days_from_monday());
         let mut days = (target_index - today_index).rem_euclid(7);
         if days == 0 && explicit_next {
             days = 7;
         }
-        return today.checked_add_signed(Duration::days(days));
+        return reference_date.checked_add_signed(Duration::days(days));
     }
 
     if contains_any(&normalized, &["tomorrow", "manana"])
         || contains_phrase(&normalized, "morgen") && !contains_phrase(&normalized, "am morgen")
     {
-        return today.checked_add_days(chrono::Days::new(1));
+        return reference_date.checked_add_days(chrono::Days::new(1));
     }
     if contains_any(&normalized, &["today", "heute", "hoy"]) {
-        return Some(today);
+        return Some(reference_date);
     }
     None
+}
+
+/// Resolve an explicitly stated hour or hour range. A single hour means one hour of work.
+pub fn resolve_time_period(question: &str) -> Option<(u32, u32)> {
+    let normalized = normalize(question);
+    let afternoon = contains_any(
+        &normalized,
+        &["afternoon", "nachmittag", "tarde", "por la tarde"],
+    );
+
+    let tokens = clock_tokens(question);
+    let mut hours = Vec::new();
+    for (index, (_, _, token)) in tokens.iter().enumerate() {
+        let (hour, minute, explicit_clock) = if let Some((hour, minute)) = token.split_once(':') {
+            let (Ok(hour), Ok(minute)) = (hour.parse::<u32>(), minute.parse::<u32>()) else {
+                continue;
+            };
+            (hour, minute, true)
+        } else {
+            let numeric = token.strip_suffix('h').unwrap_or(token);
+            let Ok(hour) = numeric.parse::<u32>() else {
+                continue;
+            };
+            let unit_suffix = numeric.len() != token.len();
+            let previous = index.checked_sub(1).and_then(|i| tokens.get(i));
+            let previous_word = previous.map(|(_, _, word)| word.as_str()).unwrap_or("");
+            let previous_previous = index
+                .checked_sub(2)
+                .and_then(|i| tokens.get(i))
+                .map(|(_, _, word)| word.as_str())
+                .unwrap_or("");
+            let next_word = tokens
+                .get(index + 1)
+                .map(|(_, _, word)| word.as_str())
+                .unwrap_or("");
+            let has_unit = matches!(
+                next_word,
+                "uhr" | "h" | "hour" | "hours" | "hr" | "hrs" | "hora" | "horas"
+            );
+            let has_marker = matches!(
+                previous_word,
+                "at" | "around"
+                    | "from"
+                    | "between"
+                    | "ab"
+                    | "um"
+                    | "von"
+                    | "de"
+                    | "desde"
+                    | "entre"
+                    | "las"
+                    | "to"
+                    | "until"
+                    | "and"
+                    | "bis"
+                    | "a"
+                    | "hasta"
+            ) || previous_word == "las" && previous_previous == "a";
+            let adjacent_range = tokens
+                .get(index.wrapping_sub(1))
+                .filter(|(_, end, previous)| {
+                    previous.parse::<u32>().is_ok()
+                        && question[*end..tokens[index].0].contains(['-', '–', '—'])
+                })
+                .is_some()
+                || tokens.get(index + 1).is_some_and(|(start, _, next)| {
+                    next.parse::<u32>().is_ok()
+                        && question[tokens[index].1..*start].contains(['-', '–', '—'])
+                });
+            (
+                hour,
+                0,
+                unit_suffix || has_unit || has_marker || adjacent_range,
+            )
+        };
+
+        if hour > 23 || minute > 59 || !explicit_clock {
+            continue;
+        }
+        hours.push((hour, minute));
+    }
+
+    match hours.as_slice() {
+        [(start_hour, _start_minute), (end_hour, end_minute), ..] => {
+            let start = *start_hour;
+            let end = end_hour + u32::from(*end_minute > 0);
+            (end > start).then_some((start, end.min(24)))
+        }
+        [(hour, minute)] => {
+            let start = *hour;
+            let end = hour + u32::from(*minute > 0) + 1;
+            Some((start, end.min(24)))
+        }
+        _ if afternoon => Some((12, 16)),
+        _ => None,
+    }
+}
+
+/// Identify a weekday-only follow-up such as "What about Thursday?".
+pub fn is_weekday_follow_up(question: &str) -> bool {
+    let normalized = normalize(question);
+    let weekday_count = find_weekdays(question, &normalized).len();
+    weekday_count == 1 && !has_reschedule_cue(&normalized)
 }
 
 /// Match a site by its configured ID, name, or distinctive name tokens.
@@ -453,6 +566,107 @@ fn find_short_date(question: &str, today: NaiveDate) -> Option<NaiveDate> {
         }
     }
     None
+}
+
+fn find_named_month_date(question: &str, reference_date: NaiveDate) -> Option<NaiveDate> {
+    let normalized = normalize(question);
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    for (index, month_word) in words.iter().enumerate() {
+        let Some(month) = month_number(month_word) else {
+            continue;
+        };
+        let after = words
+            .get(index + 1)
+            .and_then(|word| word.parse::<u32>().ok());
+        let before = index
+            .checked_sub(1)
+            .and_then(|i| words[i].parse::<u32>().ok());
+        let before_de = index
+            .checked_sub(2)
+            .filter(|i| words[i + 1] == "de")
+            .and_then(|i| words[i].parse::<u32>().ok());
+        let (day, year_index) = if after.is_some_and(|day| (1..=31).contains(&day)) {
+            (after?, index + 2)
+        } else if before.is_some_and(|day| (1..=31).contains(&day)) {
+            (before?, index + 1)
+        } else if before_de.is_some_and(|day| (1..=31).contains(&day)) {
+            (before_de?, index + 1)
+        } else {
+            continue;
+        };
+
+        let explicit_year = words
+            .get(year_index)
+            .and_then(|word| word.parse::<i32>().ok())
+            .filter(|year| (1..=9999).contains(year))
+            .or_else(|| {
+                let year_after_de = (year_index + 1 < words.len() && words[year_index] == "de")
+                    .then(|| words.get(year_index + 1))
+                    .flatten();
+                year_after_de
+                    .and_then(|word| word.parse::<i32>().ok())
+                    .filter(|year| (1..=9999).contains(year))
+            });
+        let year = explicit_year.unwrap_or(reference_date.year());
+        let mut date = NaiveDate::from_ymd_opt(year, month, day)?;
+        if explicit_year.is_none()
+            && date < reference_date
+            && (reference_date - date).num_days() > 180
+        {
+            date = NaiveDate::from_ymd_opt(year.checked_add(1)?, month, day)?;
+        }
+        return Some(date);
+    }
+    None
+}
+
+fn month_number(word: &str) -> Option<u32> {
+    Some(match word {
+        "january" | "januar" | "enero" | "ene" => 1,
+        "february" | "februar" | "febrero" | "feb" => 2,
+        "march" | "maerz" | "marz" | "marzo" | "mar" => 3,
+        "april" | "abril" | "abr" => 4,
+        "may" | "mai" | "mayo" => 5,
+        "june" | "juni" | "junio" | "jun" => 6,
+        "july" | "juli" | "julio" | "jul" => 7,
+        "august" | "agosto" | "ago" => 8,
+        "september" | "septiembre" | "sept" | "sep" => 9,
+        "october" | "oktober" | "octubre" | "oct" => 10,
+        "november" | "noviembre" | "nov" => 11,
+        "december" | "dezember" | "diciembre" | "dic" => 12,
+        _ => return None,
+    })
+}
+
+fn clock_tokens(question: &str) -> Vec<(usize, usize, String)> {
+    let mut output = Vec::new();
+    let mut start = None;
+    for (index, character) in question.char_indices() {
+        let in_clock = character.is_ascii_alphanumeric()
+            || character == ':'
+                && start.is_some_and(|start| {
+                    question[start..index]
+                        .chars()
+                        .all(|prefix| prefix.is_ascii_digit())
+                });
+        if in_clock {
+            start.get_or_insert(index);
+        } else if let Some(token_start) = start.take() {
+            output.push((
+                token_start,
+                index,
+                question[token_start..index].to_ascii_lowercase(),
+            ));
+        }
+    }
+    if let Some(token_start) = start {
+        output.push((
+            token_start,
+            question.len(),
+            question[token_start..].to_ascii_lowercase(),
+        ));
+    }
+    output
 }
 
 fn find_weekdays(original: &str, normalized: &str) -> Vec<(usize, Weekday)> {
