@@ -935,7 +935,7 @@ impl CopilotTurnDriver {
         let text = if lines.is_empty() {
             body
         } else {
-            format!("{}\n\n{body}", lines.join("\n"))
+            format!("{}\n\n{body}", lines.join("\n\n"))
         };
 
         let verdict = self
