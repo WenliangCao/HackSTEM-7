@@ -101,37 +101,37 @@ pub fn tool_descriptors(
     vec![
         ToolSpecDescriptor {
             name: TOOL_NAMES[0].into(),
-            description: format!("Verdict (go, delay, no_go), risk level and the recommended window for one task, site, date and hours (default 08-16). planned_period_findings lists each metric that exceeds or nears its limit in the asked hours, with value, limit and hour. Available tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
+            description: format!("Verdict (go, delay, no_go), risk level and the recommended window for one task, site, date and hours (default 08-16). planned_period_findings lists each metric that exceeds or nears its limit in the asked hours, with value, limit, margin_to_limit (over_limit_by when exceeded) and hour. Use it for can I, is it safe, can it move, and why not. Not for searching several days for the earliest window (find_windows) or choosing a site (compare_sites). Available tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
             parameters_schema: object(json!({"task":task_field(), "site":site_field(), "date":{"type":"string","format":"date"}, "start":{"oneOf":[{"type":"integer","minimum":0,"maximum":23},{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"}]}, "end":{"oneOf":[{"type":"integer","minimum":1,"maximum":24},{"type":"string","pattern":"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$"}]} }), &[]),
         },
         ToolSpecDescriptor {
             name: TOOL_NAMES[1].into(),
-            description: "Find forecast windows that meet a task's consecutive-hours and working-hours requirements.".into(),
+            description: "Find forecast windows (date, start, end, has_warn, within_planning_horizon) over up to 7 days that meet one task's consecutive-hours and working-hours rules. Use it for the earliest window or which days work. Not for judging one given period (assess_task) or several tasks at once (plan_week).".into(),
             parameters_schema: object(json!({"task":task_field(), "site":site_field(), "from_date":{"type":"string","format":"date"}, "days":{"type":"integer","minimum":1,"maximum":7}}), &[]),
         },
         ToolSpecDescriptor {
             name: TOOL_NAMES[2].into(),
-            description: format!("Create a deterministic weekly crew plan. Tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
+            description: format!("Deterministic weekly crew plan for several tasks and a crew size. Use it when several tasks compete for days or one person or crew must do more than one task. Not for a single task's windows (find_windows). Tasks: {}. Sites: {}.", task_ids.join(", "), site_ids.join(", ")),
             parameters_schema: object(json!({"tasks":{"type":"array","items":task_field()}, "site":site_field(), "crew_size":{"type":"integer","minimum":1}, "from_date":{"type":"string","format":"date"}, "days":{"type":"integer","minimum":1,"maximum":7}}), &[]),
         },
         ToolSpecDescriptor {
             name: TOOL_NAMES[3].into(),
-            description: "Compare the same task's deterministic assessment across configured sites.".into(),
+            description: "Compare one task's deterministic assessment across all configured sites. Use it only when the user asks which site or wind farm.".into(),
             parameters_schema: object(task_site(true), &["task"]),
         },
         ToolSpecDescriptor {
             name: TOOL_NAMES[4].into(),
-            description: format!("Inspect hourly conditions and configured thresholds. Standard and extra metrics include: {}.", extras.join(", ")),
+            description: format!("Hour-by-hour values and threshold statuses. Use it only when the user asks for hourly values or planned_period_findings is not enough. Not for verdicts (assess_task). Standard and extra metrics include: {}.", extras.join(", ")),
             parameters_schema: object(json!({"site":site_field(), "date":{"type":"string","format":"date"}, "metrics":metrics_field(), "start_hour":{"type":"integer","minimum":0,"maximum":23}, "end_hour":{"type":"integer","minimum":1,"maximum":24}, "task":task_field()}), &[]),
         },
         ToolSpecDescriptor {
             name: TOOL_NAMES[5].into(),
-            description: format!("Return configured limits, working hours and hazard rationales. Available task slugs: {}.", task_ids.join(", ")),
+            description: format!("Configured limits, working hours and hazard rationales for one task. Use it for limits or what a value means. Not for whether a day is suitable (assess_task). Available task slugs: {}.", task_ids.join(", ")),
             parameters_schema: object(json!({"task":task_field()}), &["task"]),
         },
         ToolSpecDescriptor {
             name: TOOL_NAMES[6].into(),
-            description: "Return curated field safety guidance for a named hazard.".into(),
+            description: "Curated field safety guidance for a named hazard, for what to do if it occurs. Not for verdicts or forecast values.".into(),
             parameters_schema: object(json!({"hazard":{"type":"string","description":"Hazard topic such as lightning, wind, precipitation, temperature, icing or visibility"}, "locale":{"type":"string","enum":["en","de","es"]}}), &["hazard"]),
         },
     ]
@@ -197,6 +197,15 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
         .iter()
         .filter(|hour| hour.local_time >= planned.start && hour.local_time < planned.end)
         .count();
+    // The engine only judges hours inside the role's planning horizon (technician 24 h,
+    // manager 7 days). When it found no go window and part of the period lies past that
+    // horizon, the verdict says nothing about those hours.
+    let judged_hours = report
+        .hourly
+        .iter()
+        .filter(|hour| hour.local_time >= planned.start && hour.local_time < planned.end)
+        .count();
+    let beyond_planning_horizon = report.action != Action::Go && judged_hours < hours_with_data;
     let outside_working_hours = working_hours.is_some_and(|hours| {
         start < u32::from(hours.start_hour) || end > u32::from(hours.end_hour)
     });
@@ -210,6 +219,8 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
         "forecast_hours_in_period": hours_with_data,
         "forecast_starts": forecast.hours.first().map(|hour| hour.local_time),
         "forecast_ends": forecast.hours.last().map(|hour| hour.local_time),
+        "beyond_planning_horizon": beyond_planning_horizon,
+        "planning_horizon_hours": ctx.role.planning_horizon_hours(),
         "required_consecutive_hours": task.min_consecutive_hours,
         "working_hours": working_hours,
         "outside_working_hours": outside_working_hours,
@@ -228,23 +239,25 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
         "hazards_after_recommended_window": blocking,
     });
     let (title_en, title_de, title_es) = assessment_titles(task, date, start, end);
-    let summary_en = format!(
-        "{}: {:?} ({:?}).",
-        task.name, report.action, report.risk_level
-    );
-    let summary_de = format!(
-        "{}: {:?} (Risiko: {:?}).",
-        task.name, report.action, report.risk_level
-    );
-    let summary_es = format!(
-        "{}: {:?} (riesgo: {:?}).",
-        task.name, report.action, report.risk_level
-    );
+    let caution = report.action == Action::Go && report.risk_level != RiskLevel::Low;
+    let summaries = [LocaleCode::En, LocaleCode::De, LocaleCode::Es].map(|locale| {
+        let checked = CheckedPeriod {
+            date,
+            start,
+            end,
+            window,
+            hours_with_data,
+            beyond_planning_horizon,
+            horizon_hours: ctx.role.planning_horizon_hours(),
+            forecast_end: forecast.hours.last().map(|hour| hour.local_time),
+        };
+        verdict_line(locale, report.action, caution, task, &checked)
+    });
     Ok(success(
         "assess_task",
         LocalizedText {
             titles: [title_en, title_de, title_es],
-            summaries: [summary_en, summary_de, summary_es],
+            summaries,
         },
         Some(report.action),
         data,
@@ -259,6 +272,8 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
     let forecast = forecast_arg(ctx, site_id)?;
     let required = task.min_consecutive_hours.unwrap_or(8).max(1);
     let working_hours = effective_working_hours(task, ctx.eval_options);
+    let now_hour_epoch_ms =
+        ctx.eval_options.now_epoch_ms - ctx.eval_options.now_epoch_ms.rem_euclid(3_600_000);
     let mut windows = Vec::new();
     let mut has_data_gaps = false;
     for offset in 0..days {
@@ -268,7 +283,8 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         let evaluated: Vec<_> = forecast
             .hours
             .iter()
-            .filter(|hour| hour.local_time.date() == date)
+            // Hours already past cannot be worked; a window starts at the current hour at the earliest.
+            .filter(|hour| hour.local_time.date() == date && hour.epoch_ms >= now_hour_epoch_ms)
             .map(|hour| evaluate_hour(hour, task))
             .collect();
         has_data_gaps |= evaluated.iter().any(|hour| !hour.missing_data.is_empty());
@@ -283,11 +299,35 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         )
     });
     let earliest = windows.iter().min_by_key(|window| window.start);
+    let to_date = from_date + Duration::days(days as i64);
+    let forecast_hours_in_range = forecast
+        .hours
+        .iter()
+        .filter(|hour| hour.local_time.date() >= from_date && hour.local_time.date() < to_date)
+        .count();
+    let forecast_ends = forecast.hours.last().map(|hour| hour.local_time);
+    // assess_task only judges hours inside the role's planning horizon, so flag each window.
+    let horizon_end_epoch_ms =
+        now_hour_epoch_ms + ctx.role.planning_horizon_hours() as i64 * 3_600_000;
+    let flagged = |window: &TimeWindow| {
+        let mut value = window_json(window);
+        let end_epoch_ms = forecast
+            .hours
+            .iter()
+            .find(|hour| hour.local_time >= window.end - Duration::hours(1))
+            .map_or(i64::MAX, |hour| hour.epoch_ms);
+        value["within_planning_horizon"] = json!(end_epoch_ms < horizon_end_epoch_ms);
+        value
+    };
     let data = json!({
         "task": task.id.slug(), "site": site_id, "from_date": from_date, "days": days,
+        "planning_horizon_hours": ctx.role.planning_horizon_hours(),
+        // Zero means the forecast does not reach these dates: no window is not the same as unsafe.
+        "forecast_hours_in_range": forecast_hours_in_range,
+        "forecast_ends": forecast_ends,
         "min_consecutive_hours": required, "window_count": windows.len(),
-        "earliest_window": earliest.map(window_json), "best_window": best.map(window_json),
-        "windows": windows.iter().map(window_json).collect::<Vec<_>>(),
+        "earliest_window": earliest.map(flagged), "best_window": best.map(flagged),
+        "windows": windows.iter().map(flagged).collect::<Vec<_>>(),
         "has_data_gaps": has_data_gaps,
     });
     Ok(success(
@@ -302,17 +342,30 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
                     task.name
                 ),
             ],
-            summaries: [
-                format!("{} qualifying window(s).", windows.len()),
-                format!("{} passende(s) Zeitfenster.", windows.len()),
-                format!("{} ventana(s) válida(s).", windows.len()),
-            ],
+            summaries: if forecast_hours_in_range == 0 {
+                let ends = forecast_ends
+                    .map(|end| end.format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|| "-".into());
+                [
+                    format!("No forecast for these dates (forecast ends {ends})."),
+                    format!("Keine Prognose für diese Tage (Prognose endet {ends})."),
+                    format!("Sin pronóstico para estas fechas (el pronóstico termina {ends})."),
+                ]
+            } else {
+                [
+                    format!("{} qualifying window(s).", windows.len()),
+                    format!("{} passende(s) Zeitfenster.", windows.len()),
+                    format!("{} ventana(s) válida(s).", windows.len()),
+                ]
+            },
         },
-        Some(if windows.is_empty() {
-            Action::NoGo
+        if forecast_hours_in_range == 0 {
+            None
+        } else if windows.is_empty() {
+            Some(Action::NoGo)
         } else {
-            Action::Go
-        }),
+            Some(Action::Go)
+        },
         data,
     ))
 }
@@ -526,6 +579,7 @@ fn hourly_conditions(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
 
 fn task_requirements(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutput, String> {
     let task = task_arg(args, ctx, true)?;
+    let working_hours = effective_working_hours(task, ctx.eval_options);
     let mut rationales = default_rationales(task);
     for (key, rationale) in &task.rationales {
         rationales.insert(key.clone(), rationale.clone());
@@ -533,7 +587,9 @@ fn task_requirements(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
     let data = json!({
         "task": task.id.slug(), "task_name": task.name, "role": task.role,
         "priority": task.priority, "min_consecutive_hours": task.min_consecutive_hours.unwrap_or(8),
-        "working_hours": effective_working_hours(task, ctx.eval_options),
+        "working_hours": working_hours,
+        "working_hours_local": working_hours
+            .map(|hours| format!("{:02}:00–{:02}:00", hours.start_hour, hours.end_hour)),
         "thresholds": task.thresholds, "rationales": rationales,
     });
     let count = rationale_count(task);
@@ -740,35 +796,118 @@ fn assessment_titles(
     start: u32,
     end: u32,
 ) -> (String, String, String) {
-    let day_en = date.format("%a");
-    let day_de = match date.weekday().num_days_from_monday() {
-        0 => "Mo",
-        1 => "Di",
-        2 => "Mi",
-        3 => "Do",
-        4 => "Fr",
-        5 => "Sa",
-        _ => "So",
+    let [en, de, es] = [LocaleCode::En, LocaleCode::De, LocaleCode::Es]
+        .map(|locale| task_and_day(task, date, locale));
+    (
+        format!("Checked {} {start:02}–{end:02} {}", en.1, en.0),
+        format!("Geprüft {} {start:02}–{end:02} {}", de.1, de.0),
+        format!("Consultado {} {start:02}–{end:02} {}", es.1, es.0),
+    )
+}
+
+/// What one `assess_task` call checked, for its verdict line.
+struct CheckedPeriod<'a> {
+    date: NaiveDate,
+    start: u32,
+    end: u32,
+    window: Option<&'a TimeWindow>,
+    hours_with_data: usize,
+    beyond_planning_horizon: bool,
+    horizon_hours: usize,
+    forecast_end: Option<chrono::NaiveDateTime>,
+}
+
+/// One deterministic verdict line, for example "Wait · Blade repair · Thu 2026-12-03 15:00–18:00".
+/// The Copilot shows these lines above the model's text, so the verdict wording never comes
+/// from the model. A go that holds only inside a shorter window names that window, and a
+/// period the forecast does not reach says so instead of giving a verdict.
+fn verdict_line(
+    locale: LocaleCode,
+    action: Action,
+    caution: bool,
+    task: &TaskSpec,
+    checked: &CheckedPeriod<'_>,
+) -> String {
+    let (task_name, day) = task_and_day(task, checked.date, locale);
+    let date = checked.date;
+    let period = format!("{:02}:00–{:02}:00", checked.start, checked.end);
+    if checked.hours_with_data == 0 {
+        let ends = checked
+            .forecast_end
+            .map(|end| end.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "-".into());
+        let (label, ends_label) = match locale {
+            LocaleCode::En => ("No forecast", "forecast ends"),
+            LocaleCode::De => ("Keine Prognose", "Prognose endet"),
+            LocaleCode::Es => ("Sin pronóstico", "el pronóstico termina"),
+        };
+        return format!("{label} · {task_name} · {day} {date} {period} ({ends_label} {ends})");
+    }
+    if checked.beyond_planning_horizon {
+        let hours = checked.horizon_hours;
+        let label = match locale {
+            LocaleCode::En => format!("Beyond the {hours} h planning view"),
+            LocaleCode::De => format!("Außerhalb der {hours}-h-Planungssicht"),
+            LocaleCode::Es => format!("Fuera de la vista de planificación de {hours} h"),
+        };
+        return format!("{label} · {task_name} · {day} {date} {period}");
+    }
+    let verdict = match (locale, action, caution) {
+        (LocaleCode::En, Action::Go, false) => "Go",
+        (LocaleCode::En, Action::Go, true) => "Go with caution",
+        (LocaleCode::En, Action::Delay, _) => "Wait",
+        (LocaleCode::En, Action::NoGo, _) => "No-go",
+        (LocaleCode::De, Action::Go, false) => "Freigabe",
+        (LocaleCode::De, Action::Go, true) => "Freigabe mit Vorsicht",
+        (LocaleCode::De, Action::Delay, _) => "Warten",
+        (LocaleCode::De, Action::NoGo, _) => "Stopp",
+        (LocaleCode::Es, Action::Go, false) => "Adelante",
+        (LocaleCode::Es, Action::Go, true) => "Adelante con precaución",
+        (LocaleCode::Es, Action::Delay, _) => "Esperar",
+        (LocaleCode::Es, Action::NoGo, _) => "Detener",
     };
-    let day_es = match date.weekday().num_days_from_monday() {
-        0 => "lun",
-        1 => "mar",
-        2 => "mié",
-        3 => "jue",
-        4 => "vie",
-        5 => "sáb",
-        _ => "dom",
+    let hour = |time: chrono::NaiveDateTime| {
+        if time.date() > date { 24 } else { time.hour() }
     };
+    let narrower = checked.window.filter(|window| {
+        action == Action::Go
+            && (hour(window.start), hour(window.end)) != (checked.start, checked.end)
+    });
+    match narrower {
+        Some(window) => {
+            let (only, of) = match locale {
+                LocaleCode::En => ("only", "checked"),
+                LocaleCode::De => ("nur", "geprüft"),
+                LocaleCode::Es => ("solo", "consultado"),
+            };
+            format!(
+                "{verdict} · {task_name} · {day} {date} {:02}:00–{:02}:00 {only} ({of} {period})",
+                hour(window.start),
+                hour(window.end)
+            )
+        }
+        None => format!("{verdict} · {task_name} · {day} {date} {period}"),
+    }
+}
+
+fn task_and_day(task: &TaskSpec, date: NaiveDate, locale: LocaleCode) -> (&str, String) {
+    let index = date.weekday().num_days_from_monday() as usize;
     let (de_task, es_task) = match task.id {
         TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
         TaskId::CraneOperation => ("Kranbetrieb", "Operación de grúa"),
         _ => (task.name.as_str(), task.name.as_str()),
     };
-    (
-        format!("Checked {day_en} {start:02}–{end:02} {}", task.name),
-        format!("Geprüft {day_de} {start:02}–{end:02} {de_task}"),
-        format!("Consultado {day_es} {start:02}–{end:02} {es_task}"),
-    )
+    match locale {
+        LocaleCode::En => (task.name.as_str(), date.format("%a").to_string()),
+        LocaleCode::De => (
+            de_task,
+            ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][index].to_owned(),
+        ),
+        LocaleCode::Es => (
+            es_task,
+            ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][index].to_owned(),
+        ),
+    }
 }
 
 fn compare_rank(report: &AssessmentReport) -> (u8, u8) {
@@ -928,8 +1067,23 @@ fn planned_period_findings(
         if status == MetricStatus::Ok {
             continue;
         }
+        let limit = match bound {
+            BoundRef::Standard(_, bound) => bound.limit,
+            BoundRef::Extra(bound) => bound.limit,
+        };
+        // Positive: room left before the limit; zero or negative: at or past the limit.
+        let margin = if lower_is_worse {
+            actual - limit
+        } else {
+            limit - actual
+        };
         let mut finding = threshold_json(&name, &task.thresholds);
         if let Value::Object(fields) = &mut finding {
+            let margin = (margin * 100.0).round() / 100.0;
+            fields.insert("margin_to_limit".into(), json!(margin));
+            if margin <= 0.0 {
+                fields.insert("over_limit_by".into(), json!(-margin));
+            }
             fields.insert("metric".into(), json!(name));
             fields.insert("status".into(), json!(status));
             fields.insert("worst_value".into(), json!(actual));

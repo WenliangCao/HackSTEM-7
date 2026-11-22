@@ -1,7 +1,8 @@
 use hackstem_core::agent::{
     AgentConversation, AgentStep, ConversationTurn, CopilotMessage, CopilotToolCall,
     CopilotToolRecord, CopilotTurnDriver, MAX_CONVERSATION_TURNS, MAX_TOOL_ROUNDS,
-    format_offline_reply_from_tools, validate_grounding, validate_grounding_with_question,
+    TODAY_SNAPSHOT_ID, claims_work_can_start, format_offline_reply_from_tools,
+    split_recommendations, validate_grounding, validate_grounding_with_question,
 };
 use hackstem_core::model::{Action, LocaleCode};
 use hackstem_core::tool_types::{ToolExecutionOutput, ToolSpecDescriptor};
@@ -105,12 +106,10 @@ fn driver_falls_back_offline_when_grounding_fails_or_toolless_claims_appear() {
     };
     assert!(reply.fell_back_offline);
     assert_eq!(reply.verdict, Some(Action::NoGo));
-    assert!(
-        reply
-            .fallback_reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("grounding_check_failed")
+    // "GO" against a no-go tool verdict trips the safety gate before grounding runs.
+    assert_eq!(
+        reply.fallback_reason.as_deref(),
+        Some("answer_contradicts_verdict")
     );
 
     let (mut tool_less, _) = CopilotTurnDriver::start(
@@ -291,4 +290,181 @@ fn validator_lets_answers_repeat_numbers_from_the_question_only() {
         Ok(())
     );
     assert!(validate_grounding_with_question("Gusts reach 19.4 m/s.", &tools, question).is_err());
+}
+
+fn assess_output(verdict: Action, summary: &str) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        summary_en: summary.into(),
+        ..output(Some(verdict))
+    }
+}
+
+fn snapshot(verdict: Action) -> CopilotToolRecord {
+    CopilotToolRecord {
+        id: TODAY_SNAPSHOT_ID.into(),
+        summary: "Wait · Blade repair · Thu 2026-12-03 08:00–16:00".into(),
+        ..record(Some(verdict))
+    }
+}
+
+fn driver_with_snapshot(verdict: Action) -> CopilotTurnDriver {
+    let (driver, _) = CopilotTurnDriver::start(
+        "Can I work today?".into(),
+        "system".into(),
+        vec![],
+        &AgentConversation::new(),
+        "mock".into(),
+        LocaleCode::En,
+    );
+    driver.with_context(vec![snapshot(verdict)])
+}
+
+#[test]
+fn recommendation_line_is_parsed_and_removed_from_the_body() {
+    let (body, windows) = split_recommendations(
+        "Gusts reach 14.8 m/s.\nRECOMMEND: blade_delamination_repair|hardegsen|2026-12-04|06-14; crane_operation|north|2026-12-07|12:00-20:00",
+    )
+    .unwrap();
+    assert_eq!(body, "Gusts reach 14.8 m/s.");
+    assert_eq!(windows.len(), 2);
+    assert_eq!((windows[1].start, windows[1].end), (12, 20));
+    assert_eq!(
+        split_recommendations("Text.\nRECOMMEND: none").unwrap().1,
+        vec![]
+    );
+    assert_eq!(split_recommendations("Text only.").unwrap().1, vec![]);
+    let (body, windows) =
+        split_recommendations("Do not start. RECOMMEND: blade|north|2026-12-04|06-14").unwrap();
+    assert_eq!((body.as_str(), windows.len()), ("Do not start.", 1));
+    assert_eq!(
+        split_recommendations("Stop now.\n**RECOMMEND: none**").unwrap(),
+        ("Stop now.".to_owned(), vec![])
+    );
+    assert!(split_recommendations("Text.\nRECOMMEND: blade|north|Friday|06-14").is_err());
+    assert!(split_recommendations("Text.\nRECOMMEND: blade|north|2026-12-04|14-06").is_err());
+}
+
+#[test]
+fn work_can_start_detector_covers_three_languages_and_negations() {
+    for text in [
+        "Go for 08:00-14:00 only.",
+        "You can start carefully.",
+        "Du kannst beginnen, aber vorsichtig.",
+        "Sí, puedes seguir trabajando.",
+        "Freigabe bis 14:00.",
+    ] {
+        assert!(claims_work_can_start(text), "{text}");
+    }
+    for text in [
+        "It is not safe to start at 15:00.",
+        "No-go: gusts 17.5 m/s at 15:00.",
+        "Du kannst nicht beginnen.",
+        "No puedes empezar a las 15:00.",
+        "Keine Freigabe heute.",
+        "Wind gusts go up later.",
+        "Más adelante, revisa el pronóstico.",
+        "I can't tell whether blade repair can proceed that day.",
+        "Prüfe, ob Arbeit kann beginnen.",
+    ] {
+        assert!(!claims_work_can_start(text), "{text}");
+    }
+}
+
+#[test]
+fn toolless_answer_is_grounded_by_the_snapshot_and_gets_a_rust_verdict_line() {
+    let mut driver = driver_with_snapshot(Action::Delay);
+    let result = driver.step(
+        Some("Wind is 8 m/s at 08:00–14:00.\nRECOMMEND: none".into()),
+        vec![],
+        |_, _| output(None),
+        offline,
+    );
+    let AgentStep::Finished(reply) = result else {
+        panic!("expected final reply")
+    };
+    assert!(!reply.fell_back_offline, "{:?}", reply.fallback_reason);
+    assert!(
+        reply.text.starts_with("Wait · Blade repair"),
+        "{}",
+        reply.text
+    );
+    assert!(!reply.text.contains("RECOMMEND"));
+    assert_eq!(reply.verdict, Some(Action::Delay));
+    assert_eq!(reply.tool_calls.len(), 1);
+}
+
+#[test]
+fn safety_gate_blocks_start_claims_against_wait_and_no_go_verdicts() {
+    let mut driver = driver_with_snapshot(Action::NoGo);
+    let result = driver.step(
+        Some("You can start carefully, wind is 8 m/s.".into()),
+        vec![],
+        |_, _| output(None),
+        offline,
+    );
+    assert!(
+        matches!(result, AgentStep::Finished(ref reply) if reply.fell_back_offline
+            && reply.fallback_reason.as_deref() == Some("answer_contradicts_verdict"))
+    );
+}
+
+#[test]
+fn recommended_windows_are_reassessed_and_must_be_go() {
+    let recommend = "Wind is 8 m/s.\nRECOMMEND: blade_repair|north|2026-12-04|06-14";
+    let mut accepted = driver_with_snapshot(Action::NoGo);
+    let result = accepted.step(
+        Some(recommend.into()),
+        vec![],
+        |_, _| assess_output(Action::Go, "Go · Blade repair · Fri 2026-12-04 06:00–14:00"),
+        offline,
+    );
+    let AgentStep::Finished(reply) = result else {
+        panic!("expected final reply")
+    };
+    assert!(!reply.fell_back_offline, "{:?}", reply.fallback_reason);
+    assert!(
+        reply
+            .text
+            .contains("Go · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)")
+    );
+
+    let mut rejected = driver_with_snapshot(Action::NoGo);
+    let result = rejected.step(
+        Some(recommend.into()),
+        vec![],
+        |_, _| {
+            assess_output(
+                Action::Delay,
+                "Wait · Blade repair · Fri 2026-12-04 06:00–14:00",
+            )
+        },
+        offline,
+    );
+    assert!(
+        matches!(result, AgentStep::Finished(ref reply) if reply.fell_back_offline
+        && reply.fallback_reason.as_deref().is_some_and(|reason| reason.starts_with("unverified_recommendation")))
+    );
+}
+
+#[test]
+fn history_replays_tool_summaries_instead_of_raw_json() {
+    let mut conversation = AgentConversation::new();
+    conversation.record_turn(ConversationTurn {
+        user_question: "q".into(),
+        assistant_reply: "a".into(),
+        verdict: Some(Action::Go),
+        tool_calls: vec![record(Some(Action::Go))],
+    });
+    let history = conversation.to_history_messages();
+    let Some(CopilotMessage::ToolResult {
+        tool_call_id,
+        content,
+        ..
+    }) = history.get(2)
+    else {
+        panic!("expected a tool result")
+    };
+    assert_eq!(tool_call_id, "t0-result-1");
+    assert!(content.contains("\"verdict\":\"go\"") && content.contains("summary"));
+    assert!(!content.contains("wind_speed_ms"));
 }

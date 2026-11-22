@@ -696,7 +696,11 @@ mod tests {
                 })
         }));
         assert!(second_turn.iter().any(|message| {
-            message["role"] == "assistant" && message["content"] == "Grounded answer 1."
+            // The reply starts with the deterministic verdict line, then the model's text.
+            message["role"] == "assistant"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.ends_with("Grounded answer 1."))
         }));
         assert!(second_turn.iter().any(|message| {
             message["role"] == "user"
