@@ -7,6 +7,7 @@ pub mod evaluator;
 pub mod intent;
 pub mod model;
 pub mod offline_advisor;
+pub mod offline_copilot;
 pub mod offline_intent;
 pub mod planner;
 pub mod sms;
