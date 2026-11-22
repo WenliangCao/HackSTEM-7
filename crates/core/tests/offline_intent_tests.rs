@@ -2,7 +2,8 @@ use chrono::NaiveDate;
 use hackstem_core::config::{load_embedded_sites_config, load_embedded_tasks_config};
 use hackstem_core::model::{HourlyWeather, TaskSpec};
 use hackstem_core::offline_intent::{
-    parse_offline_intent, resolve_site_id, resolve_target_date, resolve_tasks,
+    parse_offline_intent, resolve_site_id, resolve_target_date, resolve_target_date_from,
+    resolve_tasks, resolve_time_period,
 };
 use hackstem_core::what_if::solve;
 use hackstem_core::{
@@ -153,6 +154,66 @@ fn parses_relative_dates_weekdays_and_explicit_dates_in_three_languages() {
             "{question}"
         );
     }
+}
+
+#[test]
+fn parses_named_month_dates_in_english_german_and_spanish() {
+    let expected = date(2026, 12, 12);
+    for question in ["December 12", "12. Dezember", "12 de diciembre"] {
+        assert_eq!(
+            resolve_target_date(question, today()),
+            Some(expected),
+            "{question}"
+        );
+    }
+    assert_eq!(
+        resolve_target_date("12 de diciembre de 2026", today()),
+        Some(expected)
+    );
+    assert_eq!(
+        resolve_target_date("January 10", today()),
+        Some(date(2027, 1, 10))
+    );
+    assert_eq!(
+        resolve_target_date("im März 12", today()),
+        Some(date(2027, 3, 12))
+    );
+}
+
+#[test]
+fn parses_explicit_and_relative_working_hour_periods() {
+    for (question, expected) in [
+        ("at 15:00", (15, 16)),
+        ("at 23:00", (23, 24)),
+        ("ab 15 Uhr", (15, 16)),
+        ("a las 15:00", (15, 16)),
+        ("between 08:00 and 14:00", (8, 14)),
+        ("08:00–14:00 this afternoon", (8, 14)),
+        ("08-14", (8, 14)),
+        ("from 9 to 13", (9, 13)),
+        ("von 8 bis 14 Uhr", (8, 14)),
+        ("de 8 a 14", (8, 14)),
+        ("this afternoon", (12, 16)),
+        ("am Nachmittag", (12, 16)),
+        ("por la tarde", (12, 16)),
+    ] {
+        assert_eq!(resolve_time_period(question), Some(expected), "{question}");
+    }
+    for question in ["2026-12-18", "2026-12-03", "18.12.2026", "18/12/2026"] {
+        assert_eq!(resolve_time_period(question), None, "{question}");
+    }
+    assert_eq!(resolve_time_period("2026-12-18 08:00-14:00"), Some((8, 14)));
+    assert_eq!(resolve_time_period("December 12"), None);
+    assert_eq!(resolve_time_period("today"), None);
+}
+
+#[test]
+fn weekday_followups_resolve_from_the_prior_assessment_date() {
+    let prior_date = date(2026, 12, 9);
+    assert_eq!(
+        resolve_target_date_from("What about Thursday?", prior_date),
+        Some(date(2026, 12, 10))
+    );
 }
 
 #[test]

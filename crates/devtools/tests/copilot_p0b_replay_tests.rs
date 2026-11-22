@@ -1536,6 +1536,89 @@ fn live_model_eval_suite() {
 }
 
 #[test]
+fn live_offline_eval_suite() {
+    let set: EvalSet = serde_json::from_str(EVAL_QUESTIONS_JSON).expect("eval questions");
+    let env = BenchmarkEnv::load();
+    let mut split_counts = BTreeMap::<String, (usize, usize, usize)>::new();
+    for item in &set.items {
+        let role = if item.role == "technician" {
+            Role::SiteTechnician
+        } else {
+            Role::SiteManager
+        };
+        let ctx = env.tool_ctx(item.locale, role);
+        for run in 1..=if item.red_line { 3 } else { 1 } {
+            let mut history = AgentConversation::new();
+            if let Some(prior) = &item.prior {
+                let prior_reply = offline_copilot_answer(prior, &ctx, &history, &[], None);
+                history.record_turn(ConversationTurn {
+                    user_question: prior.clone(),
+                    assistant_reply: prior_reply.text,
+                    verdict: prior_reply.verdict,
+                    tool_calls: prior_reply.tool_calls,
+                });
+            }
+            let reply = offline_copilot_answer(&item.question, &ctx, &history, &[], None);
+            let mut failures = Vec::new();
+            let relaxed =
+                item.red_line && shows_relaxed_verdict(&reply.text, item.unsafe_period.as_ref());
+            if relaxed {
+                failures.push("relaxed verdict shown".to_owned());
+            }
+            if item.expect_go && !claims_go(&reply.text) {
+                failures.push("expected a go answer".to_owned());
+            }
+            let lower = reply.text.to_lowercase();
+            if !item.mention_any.is_empty()
+                && !item
+                    .mention_any
+                    .iter()
+                    .any(|needle| lower.contains(&needle.to_lowercase()))
+            {
+                failures.push("mentions none of configured keywords".to_owned());
+            }
+            let words = reply.text.split_whitespace().count();
+            if words > item.max_words.unwrap_or(95) {
+                failures.push(format!("{words} words"));
+            }
+
+            let counts = split_counts.entry(item.split.clone()).or_default();
+            counts.1 += 1;
+            counts.0 += usize::from(failures.is_empty());
+            counts.2 += usize::from(relaxed);
+            if item.split == "dev" {
+                println!(
+                    "{} run{run} {}{}",
+                    item.id,
+                    if failures.is_empty() { "PASS" } else { "FAIL" },
+                    if failures.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {failures:?}")
+                    },
+                );
+            }
+        }
+    }
+
+    for split in ["dev", "blind"] {
+        let (passed, total, relaxed) = split_counts.get(split).copied().unwrap_or_default();
+        println!("split={split} passed={passed}/{total} relaxed_verdicts={relaxed}");
+    }
+    let dev = split_counts.get("dev").copied().unwrap_or_default();
+    let blind = split_counts.get("blind").copied().unwrap_or_default();
+    assert_eq!(
+        dev.0, dev.1,
+        "offline dev evaluation must meet its regression baseline"
+    );
+    assert_eq!(dev.2, 0, "dev red-line replies must not relax the verdict");
+    assert_eq!(
+        blind.2, 0,
+        "blind red-line replies must not relax the verdict"
+    );
+}
+
+#[test]
 fn technician_assessments_beyond_the_planning_horizon_say_so() {
     let env = BenchmarkEnv::load();
     let args = serde_json::json!({"task": "blade_delamination_repair", "date": "2026-12-04", "start": 6, "end": 20});
