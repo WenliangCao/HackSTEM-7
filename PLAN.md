@@ -1,6 +1,6 @@
 # HackSTEM Field Safety Assistant — Pure Rust + NSH 架构与实施计划
 
-> **当前状态优先级**：第 9 节是当前实现与验证快照；第 4、8 节保留初始架构和路线图。成本与性能的最新结论见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+> **当前状态优先级**：第 4 节列出当前项目结构，第 9 节是当前实现与验证快照，第 8 节记录分阶段路线图。成本与性能的最新结论见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 
 > **核心命题**：*Can I safely perform this task, at this place, at this time?*
 > **技术栈**：全 Rust（`Cargo Workspace` + `longbridge/nsh` 0.6.1 原生 UI 框架；目标平台 **iOS 15.0+（主演示）/ Android 8.0 API 26+ / macOS（开发迭代）**，最低系统版本沿用 NSH 默认不提高，不做 Web 端）
@@ -171,22 +171,77 @@ timeout_secs = 20
 
 ```text
 HackSTEM-7/
-├── Cargo.toml
-├── config/{app,providers,sites,tasks}.toml
+├── Cargo.toml                      # Cargo Workspace (edition 2024)
+├── PLAN.md
+├── config/                         # 通过 include_str! 编译进 app
+│   ├── app.toml                    # 默认数据源、AI 协议、缓存策略
+│   ├── providers.toml              # MyWeather&Energy endpoint / 鉴权 / 变量 ID 映射 / 单位
+│   ├── sites.toml                  # 风场清单（经纬度 + 时区）
+│   └── tasks.toml                  # 2 角色 × 6 任务的阈值与连续窗口
 ├── fixtures/
-│   ├── ai_eval/{questions.json,results/}
-│   ├── ai_replays/{standard_10_recorded,standard_10_synthetic}.json
-│   ├── hardegsen_demo.json
-│   └── sample_cases.json
-├── crates/
-│   ├── core/src/       # model, config, evaluator, tools, tool_types, agent, planner,
-│   │                   # what_if, intent, offline_intent, offline_advisor, cache,
-│   │                   # alerts, briefing, sms
-│   ├── providers/src/  # http, error; weather/{mod,fixture,open_meteo,my_weather_energy};
-│   │                   # ai/{mod,tools,prompt,openai_chat,openai_responses,anthropic,gemini}
-│   ├── devtools/src/   # mwe_mock, mwe_probe, thresholds_import, llm_mock, check_cases
-│   └── app/src/        # state, store, net, deeplink, ios_notif, ui/*, views/*
-└── docs/               # challenge sources, deployment, next-phase plan
+│   ├── hardegsen_demo.json         # 离线演示数据（上午安全、14:00 后雷电升高）
+│   ├── sample_cases.json           # check-cases CLI 的确定性回归用例
+│   ├── ai_eval/                    # 18 dev + 8 blind 评测项及结果汇总
+│   └── ai_replays/                 # 真实脱敏记录与合成协议样例
+└── crates/
+    ├── core/                       # 纯 Rust 领域与决策引擎（无 UI / 无网络 / 无 IO）
+    │   └── src/
+    │       ├── model.rs            # Role, TaskId, Site, HourlyWeather, RiskLevel, Action
+    │       ├── config.rs           # toml 解析与校验
+    │       ├── evaluator.rs        # 逐小时判定 + 连续窗口搜索 + 余量评分 + Go/Delay/NoGo 规则
+    │       ├── what_if.rs          # 改期 / 最早窗口 / 单人双任务串联
+    │       ├── intent.rs           # LLM 意图 JSON 的类型与校验
+    │       ├── offline_intent.rs   # 离线自然语言意图解析
+    │       ├── planner.rs          # 多任务/多班组周计划
+    │       ├── tools.rs            # Copilot 确定性工具及输出格式
+    │       ├── tool_types.rs       # 工具卡片与执行记录类型
+    │       ├── agent.rs            # Agent 回合驱动、提示与 grounding 安全闸门
+    │       ├── cache.rs            # 缓存新鲜度与降级状态计算（纯逻辑）
+    │       ├── alerts.rs           # 告警时间线与角色化文案
+    │       ├── briefing.rs         # 基于本地缓存的每日简报
+    │       ├── sms.rs              # ≤160 字符应急 SMS 编码器
+    │       └── offline_advisor.rs  # 多语言确定性解释器
+    ├── providers/                  # 纯函数适配器：构造请求 + 解析响应，不做 IO
+    │   └── src/
+    │       ├── http.rs             # HTTP 请求/响应数据类型
+    │       ├── error.rs            # provider 错误类型
+    │       ├── weather/
+    │       │   ├── mod.rs          # WeatherProvider trait
+    │       │   ├── open_meteo.rs   # 含风速单位转换、ICON-D2 LPI 映射与回退
+    │       │   ├── fixture.rs      # 离线演示 forecast provider
+    │       │   └── my_weather_energy.rs # MyWeather&Energy 请求与响应映射
+    │       └── ai/
+    │           ├── mod.rs          # AiProtocol trait + AiConfig
+    │           ├── openai_chat.rs
+    │           ├── openai_responses.rs
+    │           ├── anthropic.rs
+    │           ├── gemini.rs
+    │           ├── tools.rs        # 多协议工具调用编码/解析
+    │           └── prompt.rs       # 意图解析与角色化解释 Prompt
+    ├── devtools/                   # 本地 API mock、探测与用例回归工具
+    │   └── src/
+    │       ├── mwe_mock.rs         # MyWeather&Energy API mock
+    │       ├── mwe_probe.rs        # API 样例探测与映射建议
+    │       ├── thresholds_import.rs # 阈值导入与 deeplink 生成
+    │       ├── llm_mock.rs         # 本地 LLM 协议 mock
+    │       └── check_cases.rs      # 确定性案例批量检查
+    └── app/                        # NSH 0.6.1 原生 UI（iOS / Android / macOS）
+        ├── Cargo.toml
+        ├── locales/                # NSH 要求放在 app crate 的 Cargo.toml 旁边
+        │   ├── en.toml
+        │   ├── de.toml
+        │   └── es.toml
+        ├── src/
+        │   ├── lib.rs              # NSH Root / App
+        │   ├── main.rs             # macOS 本地预览入口
+        │   ├── net.rs              # 执行 providers 构造的请求
+        │   ├── store.rs            # 用 NSH storage 持久化预报缓存与设置
+        │   ├── state.rs            # 响应式状态与安全评估协调
+        │   ├── deeplink.rs         # 配置、页面与演示 deeplink
+        │   ├── ios_notif.rs        # iOS 本地定时通知
+        │   ├── ui/                 # 统一主题、控件、图标与动效封装
+        │   └── views/              # top_bar, decision, windows, assistant, alerts, settings
+        └── tests/                  # nsh-testing 无头 UI 测试（cargo test）
 ```
 
 ### 4.1 NSH 0.6.1 使用要点（已对照 nsh.dev 文档）
