@@ -10,6 +10,7 @@ use hackstem_core::{
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
 
+use super::top_bar::tab_page_content;
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
     empty_state, grouped_card, hour_disclosure_section, list_divider, section_title,
@@ -44,12 +45,10 @@ pub fn windows_view() -> impl IntoElement {
     scroll()
         .test_id("windows-scroll")
         .flex_1()
-        .refreshing(store.loading_forecast)
-        .on_refresh(move || store.refresh_forecast())
+        .refreshing(store.pulling_to_refresh)
+        .on_refresh(move || store.pull_to_refresh())
         .child(
-            view()
-                .p_4()
-                .gap_4()
+            tab_page_content(store)
                 .child(
                     segmented_container(move || Some(t!("windows_range").into()))
                         .test_id("windows-range-segmented")

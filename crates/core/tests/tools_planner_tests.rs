@@ -616,3 +616,50 @@ fn assessment_reports_when_the_forecast_does_not_reach_the_date() {
     assert_eq!(output.data["forecast_hours_in_period"], 0);
     assert_eq!(output.data["forecast_ends"], "2026-12-04T19:00:00");
 }
+
+#[test]
+fn verdict_cards_carry_the_same_facts_as_the_assessment_line() {
+    use hackstem_core::tools::verdict_card_from_assessment;
+
+    let tasks = task_config();
+    let mut forecast = forecast(site("hardegsen", "Hardegsen"), 2, 6);
+    set_wind(&mut forecast, 15, 18, 13.5);
+    let sites = vec![forecast.site.clone()];
+    let forecasts = BTreeMap::from([("hardegsen".into(), forecast)]);
+    for (locale, args) in [
+        (
+            LocaleCode::En,
+            json!({"task":"custom_welding", "start":15, "end":18}),
+        ),
+        (
+            LocaleCode::De,
+            json!({"task":"custom_welding", "start":8, "end":12}),
+        ),
+        (
+            LocaleCode::Es,
+            json!({"task":"custom_welding", "start":6, "end":20}),
+        ),
+        (
+            LocaleCode::En,
+            json!({"task":"custom_welding", "date":"2026-12-10"}),
+        ),
+    ] {
+        let ctx = test_context(&sites, &forecasts, &tasks, Role::SiteManager, locale);
+        let output = execute_tool("assess_task", &args, &ctx);
+        assert!(output.ok);
+        let line = match locale {
+            LocaleCode::En => &output.summary_en,
+            LocaleCode::De => &output.summary_de,
+            LocaleCode::Es => &output.summary_es,
+        };
+        let card = verdict_card_from_assessment(&output.data, locale).expect("card");
+        assert!(line.starts_with(&card.status), "{line} / {card:?}");
+        for part in [&card.task, &card.day, &card.window] {
+            assert!(line.contains(part.as_str()), "{line} / {card:?}");
+        }
+        if let Some(note) = &card.note {
+            assert!(line.contains(note.as_str()), "{line} / {card:?}");
+        }
+        assert!(!card.recommended);
+    }
+}

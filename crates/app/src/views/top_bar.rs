@@ -47,7 +47,45 @@ pub fn top_bar() -> impl IntoElement {
                         .child(icon_view(Icon::Settings, 20.0, || theme().foreground)),
                 ),
         )
-        .child(when(store.offline_mode, move || offline_banner(store)))
+        .child(when(store.offline_mode, move || {
+            view().px_4().pb_2().child(offline_banner(store))
+        }))
+}
+
+/// The padded column a scrolling tab page lays its sections in, with room
+/// at the bottom for the floating iOS tab bar.
+pub fn tab_page_content(store: AppStore) -> View {
+    view()
+        .p_4()
+        .pb(move || px(16.0 + store.tab_bar_height.get()))
+        .gap_4()
+}
+
+/// A fetch problem or fallback the user should know about.
+pub fn status_notice_text(store: AppStore) -> Text {
+    text(move || store.status_notice.get().unwrap_or_default().to_string())
+        .test_id("forecast-status-notice")
+        .text_xs()
+        .text_color(|| theme().muted_foreground)
+}
+
+fn status_dot(store: AppStore) -> View {
+    view()
+        .size(px(7.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .when(!reduce_motion(), |dot| {
+            dot.transition_colors().duration(FAST_MS)
+        })
+        .bg(move || {
+            if store.using_cached_forecast()
+                || store.forecast_source.get() == ForecastSource::Fixture
+            {
+                text_subtle()
+            } else {
+                go_tone().solid
+            }
+        })
 }
 
 fn site_picker_button(store: AppStore) -> impl IntoElement {
@@ -107,24 +145,7 @@ fn site_picker_button(store: AppStore) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    view()
-                        .size(px(7.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .when(!reduce_motion(), |dot| {
-                            dot.transition_colors().duration(FAST_MS)
-                        })
-                        .bg(move || {
-                            if store.using_cached_forecast()
-                                || store.forecast_source.get() == ForecastSource::Fixture
-                            {
-                                text_subtle()
-                            } else {
-                                go_tone().solid
-                            }
-                        }),
-                )
+                .child(status_dot(store))
                 .child(
                     text(move || forecast_update_summary(store))
                         .min_w(px(0.0))
@@ -169,8 +190,6 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .mx_4()
-        .mb_2()
         .px(px(14.0))
         .py(px(10.0))
         .rounded(px(12.0))

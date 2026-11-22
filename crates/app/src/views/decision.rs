@@ -8,6 +8,7 @@ use hackstem_providers::AiProtocolKind;
 use nsh_base::{ButtonElement, SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
 
+use super::top_bar::tab_page_content;
 use crate::state::{AppStore, ai_protocol_display_name, app_store};
 use crate::ui::controls::{
     DisclosureTriggerStyle, collapsible_section, disclosure_trigger, empty_state, grouped_card,
@@ -29,12 +30,10 @@ pub fn decision_view() -> impl IntoElement {
         scroll()
             .test_id("decision-scroll")
             .flex_1()
-            .refreshing(store.loading_forecast)
-            .on_refresh(move || store.refresh_forecast())
+            .refreshing(store.pulling_to_refresh)
+            .on_refresh(move || store.pull_to_refresh())
             .child(
-                view()
-                    .p_4()
-                    .gap_4()
+                tab_page_content(store)
                     .child(task_context_row(store))
                     .child(decision_hero(store, factors))
                     .child(today_timeline(store))

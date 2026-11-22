@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use crate::model::{Action, LocaleCode, Role, Site, TaskSpec};
 use crate::tool_types::{ToolExecutionOutput, ToolSpecDescriptor};
-use crate::tools::{ToolContext, execute_tool};
+use crate::tools::{ToolContext, VerdictCard, execute_tool, verdict_card_from_assessment};
 
 pub use crate::offline_copilot::{
     format_offline_reply_from_tools, offline_copilot_answer, record_tool_output,
@@ -181,6 +181,9 @@ pub struct CopilotReply {
     pub verdict: Option<Action>,
     #[serde(default)]
     pub verdict_lines: Vec<String>,
+    /// The same verdicts, in parts for the app to lay out.
+    #[serde(default)]
+    pub verdict_cards: Vec<VerdictCard>,
     pub tool_calls: Vec<CopilotToolRecord>,
     pub fell_back_offline: bool,
     pub fallback_reason: Option<String>,
@@ -911,12 +914,14 @@ impl CopilotTurnDriver {
             &self.tool_records
         };
         let mut lines: Vec<String> = Vec::new();
+        let mut cards: Vec<VerdictCard> = Vec::new();
         for record in checked
             .iter()
             .filter(|record| record.ok && record.tool_name == "assess_task")
         {
             if !lines.contains(&record.summary) {
                 lines.push(record.summary.clone());
+                cards.extend(verdict_card_from_assessment(&record.data, self.locale));
             }
         }
         let suffix = match self.locale {
@@ -931,6 +936,14 @@ impl CopilotTurnDriver {
             );
             if !lines.iter().any(|line| line.contains(&period)) {
                 lines.push(format!("{}{suffix}", record.summary));
+                cards.extend(
+                    verdict_card_from_assessment(&record.data, self.locale).map(|card| {
+                        VerdictCard {
+                            recommended: true,
+                            ..card
+                        }
+                    }),
+                );
             }
         }
         let text = if lines.is_empty() {
@@ -954,6 +967,7 @@ impl CopilotTurnDriver {
             source_label: self.model_label.clone(),
             verdict,
             verdict_lines: lines,
+            verdict_cards: cards,
             tool_calls,
             fell_back_offline: false,
             fallback_reason: None,

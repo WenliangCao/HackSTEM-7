@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::TasksConfig;
@@ -245,13 +246,21 @@ fn assess_task(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutionOutpu
             date,
             start,
             end,
-            window,
+            window: window.map(|window| (window.start, window.end)),
             hours_with_data,
             beyond_planning_horizon,
             horizon_hours: ctx.role.planning_horizon_hours(),
             forecast_end: forecast.hours.last().map(|hour| hour.local_time),
         };
-        verdict_line(locale, report.action, caution, task, &checked)
+        verdict_parts(
+            locale,
+            report.action,
+            caution,
+            &task.id,
+            &task.name,
+            &checked,
+        )
+        .1
     });
     Ok(success(
         "assess_task",
@@ -320,7 +329,7 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         value
     };
     let window_title = |locale| {
-        let (task_name, _) = task_and_day(task, from_date, locale);
+        let (task_name, _) = task_and_day(&task.id, &task.name, from_date, locale);
         match locale {
             LocaleCode::En => format!("Found {} windows for {task_name}", windows.len()),
             LocaleCode::De => format!("{} Zeitfenster für {task_name} gefunden", windows.len()),
@@ -801,7 +810,7 @@ fn assessment_titles(
     end: u32,
 ) -> (String, String, String) {
     let [en, de, es] = [LocaleCode::En, LocaleCode::De, LocaleCode::Es]
-        .map(|locale| task_and_day(task, date, locale));
+        .map(|locale| task_and_day(&task.id, &task.name, date, locale));
     (
         format!("Checked {} {start:02}–{end:02} {}", en.1, en.0),
         format!("Geprüft {} {start:02}–{end:02} {}", de.1, de.0),
@@ -810,31 +819,69 @@ fn assessment_titles(
 }
 
 /// What one `assess_task` call checked, for its verdict line.
-struct CheckedPeriod<'a> {
+struct CheckedPeriod {
     date: NaiveDate,
     start: u32,
     end: u32,
-    window: Option<&'a TimeWindow>,
+    /// The go window the engine found, when there is one.
+    window: Option<(NaiveDateTime, NaiveDateTime)>,
     hours_with_data: usize,
     beyond_planning_horizon: bool,
     horizon_hours: usize,
-    forecast_end: Option<chrono::NaiveDateTime>,
+    forecast_end: Option<NaiveDateTime>,
 }
 
-/// One deterministic verdict line, for example "Wait · Blade repair · Thu 2026-12-03 15:00–18:00".
-/// The Copilot shows these lines above the model's text, so the verdict wording never comes
-/// from the model. A go that holds only inside a shorter window names that window, and a
-/// period the forecast does not reach says so instead of giving a verdict.
-fn verdict_line(
+/// A verdict line's parts, for the app to lay out: the same deterministic
+/// facts as [`verdict_parts`]' line, never the model's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictCard {
+    /// `None` when there is no verdict: no forecast for the period, or the
+    /// period lies past the role's planning horizon.
+    pub action: Option<Action>,
+    /// A go with cautions.
+    pub caution: bool,
+    /// The verdict in words ("Go with caution", "Warten", "Keine Prognose").
+    pub status: String,
+    /// The task's short name in the locale.
+    pub task: String,
+    /// The day and date ("Thu 2026-12-03").
+    pub day: String,
+    /// The hours the verdict holds for ("08:00–14:00").
+    pub window: String,
+    /// What else the line says: the period checked when the window is
+    /// narrower, or where the forecast ends.
+    pub note: Option<String>,
+    /// A recommendation the Copilot made and the engine verified.
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+/// One deterministic verdict, as a card and as a line, for example
+/// "Wait · Blade repair · Thu 2026-12-03 15:00–18:00". The Copilot shows these above the
+/// model's text, so the verdict wording never comes from the model. A go that holds only
+/// inside a shorter window names that window, and a period the forecast does not reach says
+/// so instead of giving a verdict.
+fn verdict_parts(
     locale: LocaleCode,
     action: Action,
     caution: bool,
-    task: &TaskSpec,
-    checked: &CheckedPeriod<'_>,
-) -> String {
-    let (task_name, day) = task_and_day(task, checked.date, locale);
-    let date = checked.date;
+    task_id: &TaskId,
+    task_name: &str,
+    checked: &CheckedPeriod,
+) -> (VerdictCard, String) {
+    let (full_task, day_name) = task_and_day(task_id, task_name, checked.date, locale);
+    let day = format!("{day_name} {}", checked.date);
     let period = format!("{:02}:00–{:02}:00", checked.start, checked.end);
+    let card = |action, status: String, window: String, note: Option<String>| VerdictCard {
+        action,
+        caution: action == Some(Action::Go) && caution,
+        status,
+        task: short_task_name(task_id, task_name, locale),
+        day: day.clone(),
+        window,
+        note,
+        recommended: false,
+    };
     if checked.hours_with_data == 0 {
         let ends = checked
             .forecast_end
@@ -845,7 +892,9 @@ fn verdict_line(
             LocaleCode::De => ("Keine Prognose", "Prognose endet"),
             LocaleCode::Es => ("Sin pronóstico", "el pronóstico termina"),
         };
-        return format!("{label} · {task_name} · {day} {date} {period} ({ends_label} {ends})");
+        let note = format!("{ends_label} {ends}");
+        let line = format!("{label} · {full_task} · {day} {period} ({note})");
+        return (card(None, label.to_owned(), period, Some(note)), line);
     }
     if checked.beyond_planning_horizon {
         let hours = checked.horizon_hours;
@@ -854,7 +903,8 @@ fn verdict_line(
             LocaleCode::De => format!("Außerhalb der {hours}-h-Planungssicht"),
             LocaleCode::Es => format!("Fuera de la vista de planificación de {hours} h"),
         };
-        return format!("{label} · {task_name} · {day} {date} {period}");
+        let line = format!("{label} · {full_task} · {day} {period}");
+        return (card(None, label, period, None), line);
     }
     let verdict = match (locale, action, caution) {
         (LocaleCode::En, Action::Go, false) => "Go",
@@ -870,47 +920,113 @@ fn verdict_line(
         (LocaleCode::Es, Action::Delay, _) => "Esperar",
         (LocaleCode::Es, Action::NoGo, _) => "Detener",
     };
-    let hour = |time: chrono::NaiveDateTime| {
-        if time.date() > date { 24 } else { time.hour() }
+    let hour = |time: NaiveDateTime| {
+        if time.date() > checked.date {
+            24
+        } else {
+            time.hour()
+        }
     };
-    let narrower = checked.window.filter(|window| {
-        action == Action::Go
-            && (hour(window.start), hour(window.end)) != (checked.start, checked.end)
+    let narrower = checked.window.filter(|(start, end)| {
+        action == Action::Go && (hour(*start), hour(*end)) != (checked.start, checked.end)
     });
     match narrower {
-        Some(window) => {
+        Some((start, end)) => {
             let (only, of) = match locale {
                 LocaleCode::En => ("only", "checked"),
                 LocaleCode::De => ("nur", "geprüft"),
                 LocaleCode::Es => ("solo", "consultado"),
             };
-            format!(
-                "{verdict} · {task_name} · {day} {date} {:02}:00–{:02}:00 {only} ({of} {period})",
-                hour(window.start),
-                hour(window.end)
+            let window = format!("{:02}:00–{:02}:00", hour(start), hour(end));
+            let note = format!("{of} {period}");
+            let line = format!("{verdict} · {full_task} · {day} {window} {only} ({note})");
+            (
+                card(Some(action), verdict.to_owned(), window, Some(note)),
+                line,
             )
         }
-        None => format!("{verdict} · {task_name} · {day} {date} {period}"),
+        None => {
+            let line = format!("{verdict} · {full_task} · {day} {period}");
+            (card(Some(action), verdict.to_owned(), period, None), line)
+        }
     }
 }
 
-fn task_and_day(task: &TaskSpec, date: NaiveDate, locale: LocaleCode) -> (&str, String) {
-    let index = date.weekday().num_days_from_monday() as usize;
-    let (de_task, es_task) = match task.id {
-        TaskId::BladeDelaminationRepair => ("Rotorblattreparatur", "Reparación de pala"),
-        TaskId::CraneOperation => ("Kranbetrieb", "Operación de grúa"),
-        _ => (task.name.as_str(), task.name.as_str()),
+/// The verdict card of an `assess_task` result, from the data it returned.
+pub fn verdict_card_from_assessment(data: &Value, locale: LocaleCode) -> Option<VerdictCard> {
+    fn field<T: serde::de::DeserializeOwned>(data: &Value, key: &str) -> Option<T> {
+        serde_json::from_value(data.get(key)?.clone()).ok()
+    }
+    let date: NaiveDate = field(data, "date")?;
+    let planned_start: NaiveDateTime = field(data, "planned_start")?;
+    let planned_end: NaiveDateTime = field(data, "planned_end")?;
+    let action: Action = field(data, "action")?;
+    let risk: RiskLevel = field(data, "risk_level")?;
+    let task_id = TaskId::from_slug(data.get("task")?.as_str()?)?;
+    let task_name = data.get("task_name")?.as_str()?;
+    let window = data
+        .get("recommended_window")
+        .and_then(|window| Some((field(window, "start")?, field(window, "end")?)));
+    let end = if planned_end.date() > date {
+        24
+    } else {
+        planned_end.hour()
     };
-    match locale {
-        LocaleCode::En => (task.name.as_str(), date.format("%a").to_string()),
-        LocaleCode::De => (
-            de_task,
-            ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][index].to_owned(),
+    let checked = CheckedPeriod {
+        date,
+        start: planned_start.hour(),
+        end,
+        window,
+        hours_with_data: field(data, "forecast_hours_in_period")?,
+        beyond_planning_horizon: field(data, "beyond_planning_horizon").unwrap_or(false),
+        horizon_hours: field(data, "planning_horizon_hours").unwrap_or(24),
+        forecast_end: field(data, "forecast_ends"),
+    };
+    let caution = action == Action::Go && risk != RiskLevel::Low;
+    Some(verdict_parts(locale, action, caution, &task_id, task_name, &checked).0)
+}
+
+/// The task's full name and the weekday, in the locale.
+fn task_and_day(
+    task_id: &TaskId,
+    task_name: &str,
+    date: NaiveDate,
+    locale: LocaleCode,
+) -> (String, String) {
+    let index = date.weekday().num_days_from_monday() as usize;
+    let localized = |de: &str, es: &str| match locale {
+        LocaleCode::En => task_name.to_owned(),
+        LocaleCode::De => de.to_owned(),
+        LocaleCode::Es => es.to_owned(),
+    };
+    let name = match task_id {
+        TaskId::SiteAccess => localized("Standortzugang", "Acceso al sitio"),
+        TaskId::MajorCorrectiveMaintenance => {
+            localized("Große Instandsetzung", "Mantenimiento correctivo mayor")
+        }
+        TaskId::CraneOperation => localized("Kranbetrieb", "Operación de grúa"),
+        TaskId::BladeReplacement => localized("Rotorblattaustausch", "Sustitución de pala"),
+        TaskId::BladeDelaminationRepair => localized("Rotorblattreparatur", "Reparación de pala"),
+        TaskId::TowerNacelleInspection => localized(
+            "Turm- und Gondelinspektion",
+            "Inspección de torre y góndola",
         ),
-        LocaleCode::Es => (
-            es_task,
-            ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][index].to_owned(),
-        ),
+        TaskId::Custom(_) => task_name.to_owned(),
+    };
+    let day = match locale {
+        LocaleCode::En => date.format("%a").to_string(),
+        LocaleCode::De => ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][index].to_owned(),
+        LocaleCode::Es => ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][index].to_owned(),
+    };
+    (name, day)
+}
+
+/// A short task name for cards: English uses the short label.
+fn short_task_name(task_id: &TaskId, task_name: &str, locale: LocaleCode) -> String {
+    match (locale, task_id) {
+        (_, TaskId::Custom(_)) => task_name.to_owned(),
+        (LocaleCode::En, id) => id.short_label().to_owned(),
+        _ => task_and_day(task_id, task_name, NaiveDate::MIN, locale).0,
     }
 }
 

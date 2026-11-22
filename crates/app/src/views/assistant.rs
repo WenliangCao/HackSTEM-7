@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 
 use hackstem_core::{Action, LocaleCode, TaskId};
 use hackstem_providers::AiProtocolKind;
-use nsh_core::prelude::*;
+use nsh_core::{platform::Os, prelude::*};
 
 use crate::state::{ChatMessage, ai_protocol_display_name, app_store};
 use crate::ui::controls::{
     assistant_context_caption, assistant_empty_state, assistant_fallback_notice, assistant_loading,
-    assistant_reply_header, assistant_title, assistant_verdict_row, chat_markdown, composer_bar,
-    composer_input, composer_send_button, prompt_button, prompt_chip_button, tool_disclosure_card,
-    user_message_bubble,
+    assistant_reply_header, assistant_title, chat_markdown, composer_bar, composer_input,
+    composer_send_button, evidence_heading, prompt_chip_button, tool_disclosure_card,
+    user_message_bubble, verdict_card,
 };
 use crate::ui::icons::Icon;
 use crate::ui::motion::enter_fade_up;
@@ -46,30 +46,27 @@ pub fn assistant_view() -> impl IntoElement {
             return;
         }
         scroll_to_latest();
+        // The answer is what the user wants to read next: let the keyboard go.
+        dismiss_keyboard();
         store.ask_what_if_freeform(question);
         draft.set(String::new());
     };
-    let quick_action = move |key: &'static str, id: &'static str, compact: bool| {
+    let quick_action = move |key: &'static str, id: &'static str| {
         let label = move || t!(key).into();
         let disabled = move || store.loading_ai.get();
         let on_press = move || {
             if !store.loading_ai.get_untracked() {
                 scroll_to_latest();
+                dismiss_keyboard();
                 store.ask_what_if_freeform(t!(key));
             }
         };
-        if compact {
-            prompt_chip_button(label, id, disabled, on_press)
-        } else {
-            prompt_button(label, id, disabled, on_press)
-        }
+        prompt_chip_button(label, id, disabled, on_press)
     };
 
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .gap_3()
-        .p_4()
+    let header = view()
+        .gap_1()
+        .pb_2()
         .child(assistant_title(move || {
             SharedString::from(t!("assistant_title"))
         }))
@@ -90,121 +87,128 @@ pub fn assistant_view() -> impl IntoElement {
                 "{} · {task_name} · {source}",
                 store.current_site().name
             ))
-        }))
+        }));
+    let conversation = virtual_list(
+        move || store.chat_messages.with(Vec::len),
+        move |at| {
+            let message = computed(move || {
+                store
+                    .chat_messages
+                    .with(|messages| messages.get(at.index()).cloned())
+            });
+            let message_id =
+                computed(move || message.with(|message| message.as_ref().map(|m| m.id)));
+            dynamic(move || {
+                let message_id = message_id.get()?;
+                let first_appearance = shown_message_ids.with(|ids| ids.insert(message_id));
+                Some(untracked(|| {
+                    message_bubble(message, message_id, expanded_tools, first_appearance)
+                }))
+            })
+        },
+    )
+    .keys(move || {
+        store.chat_messages.with(|messages| {
+            messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>()
+        })
+    })
+    .header(header)
+    .estimated_item_size(px(140.0))
+    .row_gap(px(12.0))
+    .empty(assistant_empty_state(move || {
+        SharedString::from(t!("assistant_empty"))
+    }))
+    .footer(when(
+        move || store.loading_ai.get(),
+        || assistant_loading(move || SharedString::from(t!("assistant_evaluating"))),
+    ))
+    .flex_1()
+    .min_h(px(0.0))
+    .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
+    .follow_end(px(40.0))
+    .event_throttle(100.0)
+    .element_ref(&conversation_ref)
+    .on_scroll_drag_start(move |_: &Point<Points>| {
+        dragging.replace(true);
+    })
+    .on_scroll(move |event: &ScrollEvent| {
+        if dragging.get() {
+            following
+                .set(event.offset.y + event.size.height >= event.content_size.height - px(40.0));
+        }
+    })
+    .on_scroll_end(move |_: &Point<Points>| {
+        dragging.replace(false);
+    })
+    .on_momentum_end(move |_: &Point<Points>| {
+        dragging.replace(false);
+    })
+    .test_id("assistant-conversation");
+    // Suggestions only start a conversation: they leave once there is one or
+    // the user starts typing their own question.
+    let suggestions = when(
+        move || {
+            store.chat_messages.with(Vec::is_empty) && draft.with(|text| text.trim().is_empty())
+        },
+        move || {
+            scroll()
+                .test_id("assistant-quick-actions")
+                .horizontal()
+                .scrollbar(false)
+                .keyboard_taps(KeyboardTaps::Handled)
+                .flex_shrink_0()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(quick_action("chip_move_tomorrow", "chip-move-tomorrow"))
+                        .child(quick_action("chip_two_tasks", "chip-two-tasks"))
+                        .child(quick_action("chip_earliest", "chip-earliest")),
+                )
+        },
+    );
+    let composer = composer_bar(
+        composer_input(move || t!("assistant_placeholder"), draft)
+            .test_id("assistant-input")
+            .label(move || t!("assistant_placeholder"))
+            .return_key_type(ReturnKeyType::Send)
+            .on_submit(move |_: &str| submit()),
+        composer_send_button(
+            move || t!("assistant_send").into(),
+            move || store.loading_ai.get() || draft.with(|text| text.trim().is_empty()),
+            submit,
+        ),
+    );
+
+    // On iOS the page reaches the bottom of the screen under the floating tab
+    // bar: clear the bar, or the keyboard while it shows (the bar hides then).
+    let ios = os() == Os::Ios;
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .when(ios, |page| page.pb_keyboard())
         .child(
-            virtual_list(
-                move || store.chat_messages.with(Vec::len),
-                move |at| {
-                    let message = computed(move || {
-                        store
-                            .chat_messages
-                            .with(|messages| messages.get(at.index()).cloned())
-                    });
-                    let message_id =
-                        computed(move || message.with(|message| message.as_ref().map(|m| m.id)));
-                    dynamic(move || {
-                        let message_id = message_id.get()?;
-                        let first_appearance = shown_message_ids.with(|ids| ids.insert(message_id));
-                        Some(untracked(|| {
-                            message_bubble(message, message_id, expanded_tools, first_appearance)
-                        }))
-                    })
-                },
-            )
-            .keys(move || {
-                store.chat_messages.with(|messages| {
-                    messages
-                        .iter()
-                        .map(|message| message.id)
-                        .collect::<Vec<_>>()
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .gap_3()
+                .p_4()
+                .pb(move || {
+                    if ios && keyboard_height() > px(0.0) {
+                        px(8.0)
+                    } else {
+                        px(16.0 + store.tab_bar_height.get())
+                    }
                 })
-            })
-            .estimated_item_size(px(140.0))
-            .row_gap(px(12.0))
-            .empty(assistant_empty_state(move || {
-                SharedString::from(t!("assistant_empty"))
-            }))
-            .footer(when(
-                move || store.loading_ai.get(),
-                || assistant_loading(move || SharedString::from(t!("assistant_evaluating"))),
-            ))
-            .flex_1()
-            .min_h(px(0.0))
-            .follow_end(px(40.0))
-            .event_throttle(100.0)
-            .element_ref(&conversation_ref)
-            .on_scroll_drag_start(move |_: &Point<Points>| {
-                dragging.replace(true);
-            })
-            .on_scroll(move |event: &ScrollEvent| {
-                if dragging.get() {
-                    following.set(
-                        event.offset.y + event.size.height >= event.content_size.height - px(40.0),
-                    );
-                }
-            })
-            .on_scroll_end(move |_: &Point<Points>| {
-                dragging.replace(false);
-            })
-            .on_momentum_end(move |_: &Point<Points>| {
-                dragging.replace(false);
-            })
-            .test_id("assistant-conversation"),
+                .child(conversation)
+                .child(suggestions)
+                .child(composer),
         )
-        .child(when(
-            move || store.chat_messages.with(Vec::is_empty),
-            move || {
-                view()
-                    .test_id("assistant-quick-actions-empty")
-                    .flex_row()
-                    .flex_wrap()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(quick_action(
-                        "chip_move_tomorrow",
-                        "chip-move-tomorrow",
-                        false,
-                    ))
-                    .child(quick_action("chip_two_tasks", "chip-two-tasks", false))
-                    .child(quick_action("chip_earliest", "chip-earliest", false))
-            },
-        ))
-        .child(when(
-            move || store.chat_messages.with(|messages| !messages.is_empty()),
-            move || {
-                scroll()
-                    .test_id("assistant-quick-actions")
-                    .horizontal()
-                    .scrollbar(false)
-                    .h(px(48.0))
-                    .flex_shrink_0()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(quick_action(
-                                "chip_move_tomorrow",
-                                "chip-move-tomorrow",
-                                true,
-                            ))
-                            .child(quick_action("chip_two_tasks", "chip-two-tasks", true))
-                            .child(quick_action("chip_earliest", "chip-earliest", true)),
-                    )
-            },
-        ))
-        .child(composer_bar(
-            composer_input(move || t!("assistant_placeholder"), draft)
-                .test_id("assistant-input")
-                .label(move || t!("assistant_placeholder"))
-                .return_key_type(ReturnKeyType::Send)
-                .on_submit(move |_: &str| submit()),
-            composer_send_button(
-                move || t!("assistant_send").into(),
-                move || store.loading_ai.get() || draft.with(|text| text.trim().is_empty()),
-                submit,
-            ),
-        ))
 }
 
 fn message_bubble(
@@ -244,22 +248,39 @@ fn message_bubble(
 }
 
 fn answer_bubble(message: Memo<Option<ChatMessage>>, message_id: u64) -> View {
+    let has_cards = move || {
+        message.with(|message| {
+            message
+                .as_ref()
+                .is_some_and(|message| !message.verdict_cards.is_empty())
+        })
+    };
+    // With cards the verdict lives in them; the header badge is only for card-less replies.
     let verdict = move || {
         message.with(|message| {
             message.as_ref().and_then(|message| {
-                message
-                    .verdict_lines
-                    .is_empty()
+                (message.verdict_cards.is_empty() && message.verdict_lines.is_empty())
                     .then_some(message.verdict)
                     .flatten()
             })
         })
     };
     let tone = move || verdict().map_or_else(neutral_tone, action_tone);
+    let body = move || {
+        message.with(|message| {
+            message.as_ref().map(|message| {
+                if message.verdict_cards.is_empty() {
+                    message.text.clone()
+                } else {
+                    visible_markdown(&message.text, &message.verdict_lines).into()
+                }
+            })
+        })
+    };
     view()
         .test_id(&format!("assistant-message-bubble-{message_id}"))
-        .max_w(percentage(0.94))
-        .gap_2()
+        .mr(px(20.0))
+        .gap_3()
         .child(assistant_reply_header(
             message_id,
             move || {
@@ -273,108 +294,65 @@ fn answer_bubble(message: Memo<Option<ChatMessage>>, message_id: u64) -> View {
             verdict,
             tone,
         ))
-        .child(when(
-            move || {
-                message.with(|message| {
-                    message
-                        .as_ref()
-                        .is_some_and(|message| !message.verdict_lines.is_empty())
-                })
-            },
-            move || {
-                view()
-                    .test_id(&format!("assistant-verdict-lines-{message_id}"))
-                    .w_full()
-                    .gap_2()
-                    .child(each(
-                        move || {
-                            message.with(|message| {
-                                message
-                                    .as_ref()
-                                    .map(|message| message.verdict_lines.clone())
-                                    .unwrap_or_default()
-                            })
-                        },
-                        |line| line.clone(),
-                        move |line, index| {
-                            let action = move || line.with(|line| parse_verdict_line(line).0);
-                            let detail = move || {
-                                line.with(|line| SharedString::from(parse_verdict_line(line).1))
-                            };
-                            let recommended = move || line.with(|line| parse_verdict_line(line).2);
-                            let status = move || -> SharedString {
-                                match action() {
-                                    Some(Action::Go) => t!("action_go"),
-                                    Some(Action::Delay) => t!("action_delay"),
-                                    Some(Action::NoGo) => t!("action_nogo"),
-                                    None => t!("assistant_verdict_info"),
-                                }
-                                .into()
-                            };
-                            let tone = move || action().map_or_else(neutral_tone, action_tone);
-                            assistant_verdict_row(status, detail, tone, recommended, move || {
-                                SharedString::from(t!("assistant_recommended"))
-                            })
-                            .test_id(&format!(
-                                "assistant-verdict-line-{message_id}-{}",
-                                index.get_untracked()
-                            ))
-                        },
-                    ))
-            },
-        ))
-        .child(when(
-            move || {
-                message.with(|message| {
-                    message.as_ref().is_some_and(|message| {
-                        !visible_markdown(&message.text, &message.verdict_lines)
-                            .trim()
-                            .is_empty()
-                    })
-                })
-            },
-            move || {
-                chat_markdown(format!("assistant-msg-text-{message_id}"), move || {
-                    message.with(|message| {
-                        message.as_ref().map(|message| {
-                            SharedString::from(visible_markdown(
-                                &message.text,
-                                &message.verdict_lines,
-                            ))
+        .child(when(has_cards, move || {
+            view()
+                .test_id(&format!("assistant-verdict-lines-{message_id}"))
+                .w_full()
+                .gap_2()
+                .child(each(
+                    move || {
+                        message.with(|message| {
+                            message
+                                .as_ref()
+                                .map(|message| message.verdict_cards.clone())
+                                .unwrap_or_default()
                         })
-                    })
-                })
-            },
+                    },
+                    |card| {
+                        format!(
+                            "{}|{}|{}|{}|{}",
+                            card.status, card.day, card.task, card.window, card.recommended
+                        )
+                    },
+                    move |card, index| {
+                        let action = move || card.with(|card| card.action);
+                        let caution = move || card.with(|card| card.caution);
+                        verdict_card(
+                            move || action().map_or_else(neutral_tone, action_tone),
+                            move || match action() {
+                                Some(Action::Go) if caution() => Icon::TriangleAlert,
+                                Some(Action::Go) => Icon::CircleCheck,
+                                Some(Action::Delay) => Icon::Hourglass,
+                                Some(Action::NoGo) => Icon::OctagonX,
+                                None => Icon::CloudOff,
+                            },
+                            move || card.with(|card| SharedString::from(card.status.clone())),
+                            move || card.with(|card| SharedString::from(card.window.clone())),
+                            move || {
+                                card.with(|card| {
+                                    SharedString::from(format!("{} · {}", card.day, card.task))
+                                })
+                            },
+                            move || card.with(|card| card.note.clone().map(SharedString::from)),
+                            move || {
+                                card.with(|card| card.recommended)
+                                    .then(|| SharedString::from(t!("assistant_recommended")))
+                            },
+                        )
+                        .test_id(&format!(
+                            "assistant-verdict-line-{message_id}-{}",
+                            index.get_untracked()
+                        ))
+                    },
+                ))
+        }))
+        .child(when(
+            move || body().is_some_and(|body| !body.trim().is_empty()),
+            move || chat_markdown(format!("assistant-msg-text-{message_id}"), body),
         ))
 }
 
-fn parse_verdict_line(line: &str) -> (Option<Action>, String, bool) {
-    let lower = line.to_lowercase();
-    let (line_without_suffix, recommended) = [" (recommended)", " (empfohlen)", " (recomendado)"]
-        .into_iter()
-        .find_map(|suffix| {
-            lower
-                .ends_with(suffix)
-                .then(|| (line[..line.len() - suffix.len()].to_owned(), true))
-        })
-        .unwrap_or_else(|| (line.to_owned(), false));
-    let Some((label, detail)) = line_without_suffix.split_once(" · ") else {
-        return (None, line_without_suffix, recommended);
-    };
-    let action = match label.to_lowercase().as_str() {
-        "go"
-        | "go with caution"
-        | "freigabe"
-        | "freigabe mit vorsicht"
-        | "adelante"
-        | "adelante con precaución" => Some(Action::Go),
-        "wait" | "warten" | "esperar" => Some(Action::Delay),
-        "no-go" | "stopp" | "detener" => Some(Action::NoGo),
-        _ => return (None, line_without_suffix, recommended),
-    };
-    (action, detail.to_owned(), recommended)
-}
-
+/// Drops the leading verdict lines from the reply text; the cards show them.
 fn visible_markdown(text: &str, verdict_lines: &[String]) -> String {
     let mut remaining = text;
     let mut removed = false;
@@ -418,46 +396,41 @@ fn assistant_answer_column(
                 })
             },
             move || {
-                view().max_w(percentage(0.94)).gap_2().child(each(
-                    move || {
-                        message.with(|message| {
-                            message
-                                .as_ref()
-                                .map(|message| message.tool_cards.clone())
-                                .unwrap_or_default()
-                        })
-                    },
-                    |card| card.id.clone(),
-                    move |card, _| {
-                        let succeeded = move || card.with(|card| card.ok);
-                        let card_id = card.with(|card| card.id.to_string());
-                        let title = move || {
-                            let id = card.with(|card| card.id.to_string());
-                            if id == "preload-today" || id.starts_with("preload-today-") {
-                                t!("assistant_preloaded_assessment").into()
-                            } else if id.starts_with("verify-") {
-                                t!("assistant_recommended_verification").into()
-                            } else {
-                                card.with(|card| card.title.clone())
-                            }
-                        };
-                        tool_disclosure_card(
-                            (message_id, card_id),
-                            title,
-                            move || t!("assistant_checked_tools").into(),
-                            move || card.with(|card| card.summary.clone()),
-                            move || {
-                                if succeeded() {
-                                    Icon::CircleCheck
+                view()
+                    .mr(px(20.0))
+                    .child(evidence_heading(move || t!("assistant_checked_tools")))
+                    .child(each(
+                        move || {
+                            message.with(|message| {
+                                message
+                                    .as_ref()
+                                    .map(|message| message.tool_cards.clone())
+                                    .unwrap_or_default()
+                            })
+                        },
+                        |card| card.id.clone(),
+                        move |card, _| {
+                            let succeeded = move || card.with(|card| card.ok);
+                            let card_id = card.with(|card| card.id.to_string());
+                            let title = move || {
+                                let id = card.with(|card| card.id.to_string());
+                                if id == "preload-today" || id.starts_with("preload-today-") {
+                                    t!("assistant_preloaded_assessment").into()
+                                } else if id.starts_with("verify-") {
+                                    t!("assistant_recommended_verification").into()
                                 } else {
-                                    Icon::TriangleAlert
+                                    card.with(|card| card.title.clone())
                                 }
-                            },
-                            succeeded,
-                            expanded_tools,
-                        )
-                    },
-                ))
+                            };
+                            tool_disclosure_card(
+                                (message_id, card_id),
+                                title,
+                                move || card.with(|card| card.summary.clone()),
+                                succeeded,
+                                expanded_tools,
+                            )
+                        },
+                    ))
             },
         ))
         .child(when(
@@ -507,9 +480,30 @@ mod tests {
 
     use super::*;
     use crate::App;
+    use hackstem_core::tools::VerdictCard;
+
     use crate::state::{AppStore, ChatMessageDetails, ToolCardEntry, embedded_translations};
     use crate::ui::controls::{ButtonVariant, app_button};
     use crate::ui::theme::embedded_theme_tokens;
+
+    fn fixture_card(
+        action: Option<Action>,
+        status: &str,
+        day: &str,
+        window: &str,
+        recommended: bool,
+    ) -> VerdictCard {
+        VerdictCard {
+            action,
+            caution: false,
+            status: status.into(),
+            task: "Blade repair".into(),
+            day: day.into(),
+            window: window.into(),
+            note: None,
+            recommended,
+        }
+    }
 
     #[component]
     fn AssistantCardsHarness() -> impl IntoElement {
@@ -615,6 +609,10 @@ mod tests {
                                     "Wait · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
                                     "Go · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)".into(),
                                 ],
+                                verdict_cards: vec![
+                                    fixture_card(Some(Action::Delay), "Wait", "Thu 2026-12-03", "15:00–22:00", false),
+                                    fixture_card(Some(Action::Go), "Go", "Fri 2026-12-04", "06:00–14:00", true),
+                                ],
                                 tool_cards: vec![
                                     ToolCardEntry {
                                     id: "preload-today-0".into(),
@@ -651,6 +649,13 @@ mod tests {
                                 verdict_lines: vec![
                                     "Wait · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
                                 ],
+                                verdict_cards: vec![fixture_card(
+                                    Some(Action::Delay),
+                                    "Wait",
+                                    "Thu 2026-12-03",
+                                    "15:00–22:00",
+                                    false,
+                                )],
                                 ..ChatMessageDetails::default()
                             },
                         );
@@ -674,6 +679,10 @@ mod tests {
                                 verdict_lines: vec![
                                     "No-go · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
                                     "No forecast is available for the requested period".into(),
+                                ],
+                                verdict_cards: vec![
+                                    fixture_card(Some(Action::NoGo), "No-go", "Thu 2026-12-03", "15:00–22:00", false),
+                                    fixture_card(None, "No forecast", "Thu 2026-12-03", "15:00–22:00", false),
                                 ],
                                 ..ChatMessageDetails::default()
                             },
@@ -730,7 +739,8 @@ mod tests {
 
         app.type_text("id:assistant-input", "Earliest safe window")?;
         app.submit("id:assistant-input")?;
-        app.wait_for("text:ADELANTE")?;
+        app.wait_for("text:Adelante con precaución")?;
+        app.wait_for("text:08:00–14:00")?;
         app.wait_for("text:Asesor sin conexión")?;
         assert_eq!(app.screen().input_text("id:assistant-input")?, Some(""));
         Ok(())
@@ -839,24 +849,24 @@ mod tests {
         for (locale, wait_label, go_label, recommended, preload, verify) in [
             (
                 "en",
-                "WAIT",
-                "GO",
+                "text:Wait",
+                "text:Go",
                 "Recommended",
                 "Preloaded today's assessment",
                 "Recommended window verification",
             ),
             (
                 "de",
-                "WARTEN",
-                "FREIGABE",
+                "text:Wait",
+                "text:Go",
                 "Empfohlen",
                 "Heutige Vorausbewertung",
                 "Prüfung des empfohlenen Fensters",
             ),
             (
                 "es",
-                "ESPERAR",
-                "ADELANTE",
+                "text:Wait",
+                "text:Go",
                 "Recomendado",
                 "Evaluación precargada de hoy",
                 "Verificación de ventana recomendada",
@@ -903,7 +913,8 @@ mod tests {
         let mut app = Headless::start(config).map_err(|error| error.to_string())?;
         app.first_render()?;
         app.press("id:push-assistant-verdict-only-fixture")?;
-        app.wait_for("text:WAIT")?;
+        app.wait_for("text:Wait")?;
+        app.wait_for("text:15:00–22:00")?;
         assert!(!app.shows("id:assistant-msg-text-1"));
         assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
         Ok(())
@@ -923,8 +934,8 @@ mod tests {
         app.first_render()?;
         app.press("id:push-assistant-no-go-neutral-fixture")?;
 
-        app.wait_for("text:NO-GO")?;
-        app.wait_for("text:INFO")?;
+        app.wait_for("text:No-go")?;
+        app.wait_for("text:No forecast")?;
         app.wait_for(
             "text:No-go · Blade repair · Thu 2026-12-03 15:00–22:00 because the crew window changed.",
         )?;

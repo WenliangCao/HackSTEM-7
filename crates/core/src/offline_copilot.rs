@@ -6,7 +6,7 @@ use crate::model::{Action, LocaleCode, PlannedPeriod, TaskId, WhatIfIntentKind};
 use crate::offline_advisor;
 use crate::offline_intent;
 use crate::tool_types::ToolExecutionOutput;
-use crate::tools::{ToolContext, execute_tool};
+use crate::tools::{ToolContext, VerdictCard, execute_tool, verdict_card_from_assessment};
 use crate::what_if;
 
 fn verdict_lines_from_records(records: &[CopilotToolRecord]) -> Vec<String> {
@@ -20,6 +20,24 @@ fn verdict_lines_from_records(records: &[CopilotToolRecord]) -> Vec<String> {
         }
     }
     lines
+}
+
+fn verdict_cards_from_records(
+    records: &[CopilotToolRecord],
+    locale: LocaleCode,
+) -> Vec<VerdictCard> {
+    let mut seen = Vec::new();
+    let mut cards = Vec::new();
+    for record in records
+        .iter()
+        .filter(|record| record.ok && record.tool_name == "assess_task")
+    {
+        if !seen.contains(&&record.summary) {
+            seen.push(&record.summary);
+            cards.extend(verdict_card_from_assessment(&record.data, locale));
+        }
+    }
+    cards
 }
 
 pub fn format_offline_reply_from_tools(
@@ -48,6 +66,7 @@ fn build_offline_reply(
     fallback_reason: Option<String>,
 ) -> CopilotReply {
     let verdict_lines = verdict_lines_from_records(&tool_calls);
+    let verdict_cards = verdict_cards_from_records(&tool_calls, locale);
     let text = with_verdict_lines(text, &verdict_lines);
     let source_label = match locale {
         LocaleCode::En => "Offline advisor",
@@ -60,6 +79,7 @@ fn build_offline_reply(
         source_label,
         verdict,
         verdict_lines,
+        verdict_cards,
         tool_calls,
         fell_back_offline: true,
         fallback_reason,

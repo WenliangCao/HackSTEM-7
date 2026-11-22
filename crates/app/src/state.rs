@@ -7,7 +7,7 @@ use hackstem_core::agent::{
     preload_copilot_context, record_tool_output, validate_grounding,
 };
 use hackstem_core::planner::{WeeklyPlan, configured_manager_tasks, plan_week};
-use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
+use hackstem_core::tools::{ToolContext, VerdictCard, execute_tool, tool_descriptors};
 use hackstem_core::{
     Action, AdvisorOutput, AlertSeverity, AppConfig, AssessmentReport, CacheStatus, DailyBriefing,
     EvalOptions, ForecastSeries, LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod,
@@ -204,6 +204,8 @@ pub struct ChatMessage {
     pub source: SharedString,
     pub verdict: Option<Action>,
     pub verdict_lines: Vec<String>,
+    /// The verdict lines in parts, as the assistant lays them out.
+    pub verdict_cards: Vec<VerdictCard>,
     pub tool_cards: Vec<ToolCardEntry>,
     pub fallback_notice: Option<SharedString>,
 }
@@ -211,6 +213,7 @@ pub struct ChatMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatMessageDetails {
     pub verdict_lines: Vec<String>,
+    pub verdict_cards: Vec<VerdictCard>,
     pub tool_cards: Vec<ToolCardEntry>,
     pub fallback_notice: Option<SharedString>,
 }
@@ -237,6 +240,10 @@ pub struct AppStore {
     pub locale: Signal<LocaleCode>,
     pub settings_open: Signal<bool>,
     pub site_sheet_open: Signal<bool>,
+    /// Height of the floating iOS tab bar, so scroll content can clear it.
+    pub tab_bar_height: Signal<f32>,
+    /// The user pulled a tab to refresh: drives the native spinner.
+    pub pulling_to_refresh: Signal<bool>,
     pub task_sheet_open: Signal<bool>,
     pub windows_range_7d: Signal<bool>,
     pub weekly_plan_crew_size: Signal<usize>,
@@ -272,6 +279,10 @@ pub struct AppStore {
     scheduled_briefing_ids: Stored<Vec<String>>,
     running_fetch: Stored<Option<Spawned<()>>>,
     running_ai: Stored<Option<Spawned<()>>>,
+    /// The app's owner: background work runs under it, so a page or sheet
+    /// closing (its own owner going) never cancels a fetch half way and
+    /// leaves a loading flag on.
+    owner: Owner,
     running_alert_polish: Stored<Option<Spawned<()>>>,
     copilot_history: Stored<AgentConversation>,
     pending_deeplink_asks: Stored<VecDeque<String>>,
@@ -436,6 +447,8 @@ impl AppStore {
             locale: signal(initial_locale),
             settings_open: signal(false),
             site_sheet_open: signal(false),
+            tab_bar_height: signal(0.0),
+            pulling_to_refresh: signal(false),
             task_sheet_open: signal(false),
             windows_range_7d: signal(initial_role == Role::SiteManager),
             weekly_plan_crew_size: signal(1),
@@ -470,6 +483,7 @@ impl AppStore {
             scheduled_briefing_ids: stored(initial_briefing_ids),
             running_fetch: stored(None),
             running_ai: stored(None),
+            owner: Owner::current(),
             running_alert_polish: stored(None),
             copilot_history: stored(AgentConversation::new()),
             pending_deeplink_asks: stored(VecDeque::new()),
@@ -910,7 +924,7 @@ impl AppStore {
         };
         let store = *self;
         let timeout_secs = cfg.timeout_secs.max(1);
-        let task = spawn(async move {
+        let task = store.spawn_kept(async move {
             let polished = net::execute_http_with_timeout(request, timeout_secs)
                 .await
                 .and_then(|response| {
@@ -965,6 +979,31 @@ impl AppStore {
         self.recompute();
     }
 
+    /// Runs `future` under the app's owner rather than the page or sheet
+    /// that started it.
+    fn spawn_kept<T: 'static>(
+        &self,
+        future: impl std::future::Future<Output = T> + 'static,
+    ) -> Spawned<T> {
+        self.owner.run(|| spawn(future))
+    }
+
+    /// Pull to refresh: the native spinner shows for at least a moment (a
+    /// demo forecast reloads instantly, and a spinner that vanishes under the
+    /// finger reads as a stutter), then until the fetch ends.
+    pub fn pull_to_refresh(&self) {
+        let store = *self;
+        store.pulling_to_refresh.set(true);
+        store.refresh_forecast();
+        store.spawn_kept(async move {
+            timer(std::time::Duration::from_millis(600)).await;
+            while store.loading_forecast.get_untracked() {
+                timer(std::time::Duration::from_millis(100)).await;
+            }
+            store.pulling_to_refresh.set(false);
+        });
+    }
+
     pub fn refresh_forecast(&self) {
         let store = *self;
         if let Some(prev) = store.running_fetch.replace(None) {
@@ -1014,7 +1053,7 @@ impl AppStore {
         store.loading_forecast.set(true);
         store.status_notice.set(None);
 
-        let task = spawn(async move {
+        let task = store.spawn_kept(async move {
             let result = fetch_forecast(kind, &providers_cfg, &spec, now_ms).await;
 
             store.loading_forecast.set(false);
@@ -1063,17 +1102,18 @@ impl AppStore {
             Ok(r) => r,
             Err(_) => return,
         };
-        store.loading_ai.set(true);
+        // The decision page's explanation: its own work, not the assistant's,
+        // so it never shows "evaluating" there or blocks a question.
         let model_label = SharedString::from(if cfg.model.trim().is_empty() {
             ai_protocol_display_name(cfg.protocol, locale).to_owned()
         } else {
             cfg.model.clone()
         });
-        let task = spawn(async move {
-            let reply = net::execute_http(req)
+        let timeout_secs = cfg.timeout_secs.max(1);
+        let task = store.spawn_kept(async move {
+            let reply = net::execute_http_with_timeout(req, timeout_secs)
                 .await
                 .and_then(|resp| proto.parse_response(&resp).map_err(|e| e.to_string()));
-            store.loading_ai.set(false);
             if let Ok(text) = reply {
                 let mut base = offline_advisor::explain_assessment(&report, locale);
                 base.why = text.trim().to_owned();
@@ -1115,7 +1155,7 @@ impl AppStore {
             }
         };
         store.ai_test_status.set("Testing connection...".into());
-        spawn(async move {
+        store.spawn_kept(async move {
             match net::execute_http(req).await {
                 Ok(resp) => match proto.parse_response(&resp) {
                     Ok(text) => store
@@ -1340,6 +1380,7 @@ impl AppStore {
                 reply.verdict,
                 ChatMessageDetails {
                     verdict_lines: reply.verdict_lines,
+                    verdict_cards: reply.verdict_cards,
                     tool_cards: cards,
                     fallback_notice: notice,
                 },
@@ -1412,7 +1453,7 @@ impl AppStore {
         let mut driver = driver.with_context(context);
 
         store.loading_ai.set(true);
-        spawn(async move {
+        store.spawn_kept(async move {
             let final_reply = loop {
                 match step {
                     AgentStep::Finished(reply) => break reply,
@@ -1627,8 +1668,9 @@ impl AppStore {
                         } else {
                             cfg.model.clone()
                         });
-                        spawn(async move {
-                            let text = net::execute_http(req)
+                        let timeout_secs = cfg.timeout_secs.max(1);
+                        store.spawn_kept(async move {
+                            let text = net::execute_http_with_timeout(req, timeout_secs)
                                 .await
                                 .and_then(|resp| {
                                     proto.parse_response(&resp).map_err(|e| e.to_string())
@@ -1712,7 +1754,7 @@ impl AppStore {
         let store = *self;
         let report = store.report.get_untracked();
         let body = store.sms_preview.get_untracked().to_string();
-        spawn(async move {
+        store.spawn_kept(async move {
             let perm = request_notification_permission().await;
             let shown = show_notification(Notification::new(
                 format!("manual:{}", report.task.slug()),
@@ -1775,6 +1817,7 @@ impl AppStore {
                 source,
                 verdict,
                 verdict_lines: details.verdict_lines,
+                verdict_cards: details.verdict_cards,
                 tool_cards: details.tool_cards,
                 fallback_notice: details.fallback_notice,
             });

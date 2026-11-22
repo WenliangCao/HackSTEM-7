@@ -357,8 +357,8 @@ fn assistant_chips_show_grounded_offline_answers() -> Result<(), String> {
                     .into_iter()
                     .filter(|visible| *visible == question)
                     .count(),
-                2,
-                "Expected the chip and submitted question to show {question:?}; visible text: {:?}",
+                1,
+                "Expected only the submitted question to show {question:?} (suggestions leave once the chat starts); visible text: {:?}",
                 app.screen().texts()
             );
             assert!(app.shows(source));
@@ -436,15 +436,19 @@ fn assistant_quick_questions_fit_narrow_mobile_touch_targets() -> Result<(), Str
                     let context = format!("{os:?}, {locale}, font scale {font_scale}, {id}");
                     let chip = node(id);
                     let bounds = chip.bounds;
+                    // A compact pill; its 4 pt hit slop on each side makes up the target.
                     assert!(
-                        bounds.size.height >= px(min_target) && bounds.size.width >= px(min_target),
+                        bounds.size.height + px(8.0) >= px(min_target)
+                            && bounds.size.width >= px(min_target),
                         "{context}: touch target below {min_target}pt: {bounds:?}"
                     );
                     let right = bounds.origin.x + bounds.size.width;
                     let bottom = bounds.origin.y + bounds.size.height;
+                    // The row scrolls sideways: a pill starts inside the screen
+                    // and is never wider than it.
                     assert!(
-                        bounds.origin.x >= px(0.0) && right <= px(width),
-                        "{context}: button extends outside the viewport: {bounds:?}"
+                        bounds.origin.x >= px(0.0) && bounds.size.width <= px(width),
+                        "{context}: button does not fit the viewport: {bounds:?}"
                     );
                     let label = nodes
                         .iter()
@@ -493,61 +497,49 @@ fn assistant_quick_questions_compact_after_chat_and_remain_scrollable_and_usable
     app.wait_for("id:assistant-input")?;
 
     let empty_nodes = app.screen().layout_nodes();
-    let empty_actions = empty_nodes
-        .iter()
-        .find(|node| node.test_id.as_deref() == Some("assistant-quick-actions-empty"))
-        .expect("empty-state quick actions")
-        .bounds;
-    let conversation_before = empty_nodes
-        .iter()
-        .find(|node| node.test_id.as_deref() == Some("assistant-conversation"))
-        .expect("conversation bounds")
-        .bounds;
-    assert!(empty_actions.size.height > px(48.0));
-
-    app.press("id:chip-move-tomorrow")?;
-    app.wait_for("id:tool-card-offline_assess_task_1-0")?;
-
-    let chat_nodes = app.screen().layout_nodes();
-    let actions = chat_nodes
-        .iter()
-        .find(|node| node.test_id.as_deref() == Some("assistant-quick-actions"))
-        .expect("horizontal quick actions")
-        .bounds;
-    let conversation_after = chat_nodes
-        .iter()
-        .find(|node| node.test_id.as_deref() == Some("assistant-conversation"))
-        .expect("conversation bounds")
-        .bounds;
-    let input = chat_nodes
-        .iter()
-        .find(|node| node.test_id.as_deref() == Some("assistant-input"))
-        .expect("composer bounds")
-        .bounds;
-    let chip_bounds = ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"].map(|id| {
-        chat_nodes
+    let node = |nodes: &[nsh_testing::LayoutNode], id: &str| {
+        nodes
             .iter()
             .find(|node| node.test_id.as_deref() == Some(id))
-            .unwrap_or_else(|| panic!("missing compact quick action {id}"))
-            .bounds
-    });
-
-    assert_eq!(actions.size.height, px(48.0));
-    assert!(conversation_after.size.height >= conversation_before.size.height + px(100.0));
-    assert!(actions.origin.y >= conversation_after.origin.y + conversation_after.size.height);
+            .map(|node| node.bounds)
+    };
+    let actions = node(&empty_nodes, "assistant-quick-actions").expect("suggestion row");
+    let conversation_before =
+        node(&empty_nodes, "assistant-conversation").expect("conversation bounds");
+    let input = node(&empty_nodes, "assistant-input").expect("composer bounds");
+    // One compact row of pills between the conversation and the composer.
+    assert!(actions.size.height <= px(48.0), "{actions:?}");
+    assert!(actions.origin.y >= conversation_before.origin.y + conversation_before.size.height);
     assert!(actions.origin.y + actions.size.height <= input.origin.y);
-    assert!(chip_bounds.iter().all(|bounds| {
-        bounds.size.height >= px(48.0) && bounds.origin.y == chip_bounds[0].origin.y
-    }));
+    let chip_bounds = ["chip-move-tomorrow", "chip-two-tasks", "chip-earliest"]
+        .map(|id| node(&empty_nodes, id).unwrap_or_else(|| panic!("missing suggestion {id}")));
+    assert!(
+        chip_bounds
+            .iter()
+            .all(|bounds| bounds.origin.y == chip_bounds[0].origin.y)
+    );
+    // The row scrolls sideways rather than wrapping.
     assert!(
         chip_bounds[2].origin.x + chip_bounds[2].size.width > actions.origin.x + actions.size.width
     );
-
-    app.press("id:chip-two-tasks")?;
-    app.wait_for("id:tool-card-offline_plan_week_1-0")?;
     app.scroll("id:assistant-quick-actions", px(1_000.0))?;
-    app.press("id:chip-earliest")?;
-    app.wait_for("id:tool-card-offline_find_windows_1-0")?;
+
+    // Typing a question of one's own puts the suggestions away.
+    app.type_text("id:assistant-input", "Can I")?;
+    app.wait_for_gone("id:assistant-quick-actions", Duration::from_secs(2))?;
+    app.clear("id:assistant-input")?;
+    app.wait_for("id:chip-move-tomorrow")?;
+
+    // Once the conversation starts they leave for good, and the room goes to it.
+    app.press("id:chip-move-tomorrow")?;
+    app.wait_for("id:tool-card-offline_assess_task_1-0")?;
+    assert!(!app.screen().matches("id:assistant-quick-actions")?);
+    let chat_nodes = app.screen().layout_nodes();
+    let conversation_after =
+        node(&chat_nodes, "assistant-conversation").expect("conversation bounds");
+    assert!(
+        conversation_after.size.height >= conversation_before.size.height + actions.size.height
+    );
     Ok(())
 }
 
@@ -684,9 +676,7 @@ fn assistant_shows_loading_and_blocks_duplicate_submissions_during_both_cloud_st
     app.press("id:assistant-send-btn")?;
     app.wait_for("id:assistant-loading")?;
     assert!(!app.screen().enabled("id:assistant-send-btn")?);
-    assert!(!app.screen().enabled("id:chip-earliest")?);
-    assert!(!app.screen().enabled("id:chip-move-tomorrow")?);
-    assert!(!app.screen().enabled("id:chip-two-tasks")?);
+    assert!(!app.screen().matches("id:assistant-quick-actions")?);
     app.submit("id:assistant-input")?;
     assert_eq!(network.requests().len(), 1);
     pending
@@ -732,7 +722,6 @@ fn assistant_shows_loading_and_blocks_duplicate_submissions_during_both_cloud_st
         ));
     app.wait_for(CLOUD_EXPLANATION)?;
     assert!(!app.screen().matches("id:assistant-loading")?);
-    assert!(app.screen().enabled("id:chip-earliest")?);
     Ok(())
 }
 
@@ -1287,5 +1276,112 @@ fn settings_remain_interactive_in_dark_mode_with_larger_text() -> Result<(), Str
     assert!(app.screen().selected("id:ai-proto-gemini")?);
     app.press("id:settings-close-btn")?;
     app.wait_for_gone("id:settings-close-btn", Duration::from_secs(2))?;
+    Ok(())
+}
+
+/// A follow-up's rows sit below the earlier answer, never over its tool
+/// card: list rows are measured before percentage widths resolve, so the
+/// bubbles use fixed margins (a percentage made long answers measure short).
+#[test]
+fn assistant_follow_up_rows_never_overlap_earlier_answers() -> Result<(), String> {
+    let root = Root::of::<App>()
+        .url_schemes(["fieldsafety"])
+        .tokens(embedded_theme_tokens())
+        .translations(embedded_translations());
+    let mut config = EngineConfig::new(root);
+    config.viewport = Size::new(px(402.0), px(874.0));
+    config.environment.os = Os::Ios;
+    config.environment.reduce_motion = true;
+    config.storage = Some(MemoryStorage::new([
+        (OFFLINE_KEY.to_owned(), "1".to_owned()),
+        ("hackstem.language_pref.v1".to_owned(), "en".to_owned()),
+    ]));
+    config.network = Some(no_network());
+    let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+    app.first_render()?;
+    app.open_with_url("fieldsafety://open?tab=assistant")?;
+    app.wait_for("id:assistant-input")?;
+    app.press("id:chip-move-tomorrow")?;
+    app.wait_for("id:tool-card-offline_assess_task_1-0")?;
+    for question in [
+        "Can I do tower inspection today?",
+        "And tomorrow?",
+        "What about blade repair at 15:00?",
+    ] {
+        app.type_text("id:assistant-input", question)?;
+        app.press("id:assistant-send-btn")?;
+        app.wait_for(&format!("text:{question}"))?;
+        app.settle();
+        let nodes = app.screen().layout_nodes();
+        let cards: Vec<_> = nodes
+            .iter()
+            .filter(|node| {
+                node.test_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("tool-card-"))
+            })
+            .map(|node| node.bounds)
+            .collect();
+        for (text, bubble) in nodes.iter().filter_map(|node| {
+            let text = node.text.as_ref()?.text.text.clone();
+            text.ends_with('?').then_some((text, node.bounds))
+        }) {
+            for card in &cards {
+                let overlaps = bubble.origin.y < card.origin.y + card.size.height
+                    && card.origin.y < bubble.origin.y + bubble.size.height
+                    && bubble.origin.x < card.origin.x + card.size.width
+                    && card.origin.x < bubble.origin.x + bubble.size.width;
+                assert!(
+                    !overlaps,
+                    "{text:?} at {bubble:?} overlaps a tool card at {card:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The decision page's cloud explanation runs on every recompute; while it
+/// is in flight the assistant is idle (no "evaluating", questions go out),
+/// and leaving the page that started it does not leave anything loading.
+#[test]
+fn assistant_stays_usable_while_the_decision_explanation_is_in_flight() -> Result<(), String> {
+    let pending: Arc<Mutex<Vec<StubReply>>> = Arc::new(Mutex::new(Vec::new()));
+    let handoff = pending.clone();
+    let network = Arc::new(StubNetwork::new([(
+        format!("POST {AI_URL}/chat/completions"),
+        StubRoute::Handler(Arc::new(move |_, reply| {
+            handoff.lock().expect("pending replies").push(reply);
+        })),
+    )]));
+    let storage = MemoryStorage::new([
+        (OFFLINE_KEY.to_owned(), "0".to_owned()),
+        (
+            AI_KEY.to_owned(),
+            serde_json::to_string(&ai_config()).expect("AI config JSON"),
+        ),
+        (
+            "hackstem.weather_provider.v1".to_owned(),
+            "fixture".to_owned(),
+        ),
+    ]);
+    let mut app = start::<App>(storage, network.clone())?;
+    // A pull to refresh on the decision page recomputes and asks the model
+    // to explain the new decision.
+    app.drag("id:task-context-row", point(px(0.0), px(300.0)))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while pending.lock().expect("pending replies").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the decision explanation never asked the model: {:?}",
+            network.requests()
+        );
+        app.settle();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.press("id:nav-tab-assistant")?;
+    assert!(!app.screen().matches("id:assistant-loading")?);
+    app.type_text("id:assistant-input", "Earliest safe window please")?;
+    assert!(app.screen().enabled("id:assistant-send-btn")?);
     Ok(())
 }
