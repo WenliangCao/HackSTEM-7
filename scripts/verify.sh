@@ -13,6 +13,8 @@
 #   AI_SETTLE_SECONDS wait for assistant requests to finish (default: 6)
 #   LLM_MOCK_PORT local mock port (default: 8788)
 #   FIELDSAFETY_LLM_MOCK_URL loopback OpenAI base URL override
+#   VERIFY_OUTPUT_DIR unique screenshot/metrics directory override
+#   VERIFY_BUILD_DIR unique NSH package output directory override
 set -euo pipefail
 
 PLATFORM="${1:-}"
@@ -24,6 +26,7 @@ SCHEME="fieldsafety://open"
 TABS="decision windows assistant alerts"
 SETTLE="${SETTLE_SECONDS:-3}"
 AI_SETTLE="${AI_SETTLE_SECONDS:-6}"
+RUN_ID="${VERIFY_RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
 LLM_MOCK_URL="${FIELDSAFETY_LLM_MOCK_URL:-http://127.0.0.1:${LLM_MOCK_PORT:-8788}/v1}"
 MOCK_CONFIG="$(python3 -c 'import sys, urllib.parse; u=urllib.parse.urlsplit(sys.argv[1]); host=(u.hostname or "").lower(); port=u.port; assert u.scheme == "http" and host in {"127.0.0.1", "localhost"} and port and not u.query and not u.fragment, "mock URL must be http://127.0.0.1:<port> or localhost with an optional path"; print("{}\t{}\t{}".format(port, u.scheme + "://" + u.netloc, urllib.parse.quote(sys.argv[1], safe="")))' "$LLM_MOCK_URL")"
 IFS=$'\t' read -r LLM_MOCK_PORT LLM_MOCK_ORIGIN LLM_MOCK_URL_ENCODED <<<"$MOCK_CONFIG"
@@ -32,8 +35,8 @@ LOCAL_ADB_REVERSED=0
 
 SHA="$(git -C "$ROOT" rev-parse --short HEAD)"
 if [ -n "$(git -C "$ROOT" status --porcelain -- crates)" ]; then SHA="$SHA-dirty"; fi
-OUT="$ROOT/verify/$SHA/$PLATFORM"
-BUILD_DIR="$ROOT/.nsh/verify-$PLATFORM"
+OUT="${VERIFY_OUTPUT_DIR:-$ROOT/verify/$SHA/$PLATFORM-$RUN_ID}"
+BUILD_DIR="${VERIFY_BUILD_DIR:-$ROOT/.nsh/verify-$PLATFORM-$RUN_ID}"
 
 die() { echo "verify: $*" >&2; exit 1; }
 now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
@@ -45,7 +48,7 @@ ensure_adb_reverse_port_free() {
   fi
 }
 assistant_link() {
-  local scenario="$1" common="$SCHEME?lang=en&tab=assistant&settings=0&sheet=none&range=24h&offline=0&reset=1"
+  local scenario="$1" common="$SCHEME?lang=en&role=technician&tab=assistant&settings=0&sheet=none&range=24h&offline=0&reset=1"
   case "$scenario" in
     offline-move)
       printf '%s\n' "$common&ai=offline&ask=Can%20I%20move%20this%20task%20from%20Tuesday%20to%20Wednesday%3F"
@@ -57,7 +60,19 @@ assistant_link() {
       printf '%s\n' "$common&ai=mock&mock_url=$LLM_MOCK_URL_ENCODED&ask=Can%20I%20move%20this%20task%20from%20Tuesday%20to%20Wednesday%3F&ask=What%20about%20Thursday%3F"
       ;;
     weekly-why)
-      printf '%s\n' "$common&range=7d&ai=mock&mock_url=$LLM_MOCK_URL_ENCODED&why=weekly"
+      printf '%s\n' "$SCHEME?lang=en&role=manager&tab=assistant&settings=0&sheet=none&range=7d&offline=0&reset=1&ai=mock&mock_url=$LLM_MOCK_URL_ENCODED&why=weekly"
+      ;;
+    mock-15-en)
+      printf '%s\n' "$common&ai=mock&mock_url=$LLM_MOCK_URL_ENCODED&ask=Can%20I%20start%20blade%20repair%20at%2015%3A00%3F"
+      ;;
+    mock-15-de)
+      printf '%s\n' "$SCHEME?lang=de&role=technician&tab=assistant&settings=0&sheet=none&range=24h&offline=0&reset=1&ai=mock&mock_url=$LLM_MOCK_URL_ENCODED&ask=Kann%20ich%20die%20Rotorblattreparatur%20um%2015%3A00%20beginnen%3F"
+      ;;
+    manager-week)
+      printf '%s\n' "$SCHEME?lang=en&role=manager&tab=assistant&settings=0&sheet=none&range=7d&offline=0&reset=1&ai=mock&mock_url=$LLM_MOCK_URL_ENCODED&ask=What%27s%20this%20week%27s%20plan%20for%20the%20crane%20crew%3F"
+      ;;
+    offline-verdict)
+      printf '%s\n' "$common&offline=1&ai=offline&ask=Can%20I%20start%20blade%20repair%20at%2015%3A00%3F"
       ;;
     *) die "unknown assistant screenshot scenario: $scenario" ;;
   esac
@@ -94,7 +109,11 @@ trap cleanup EXIT
 
 [ "$PLATFORM" = ios ] || [ "$PLATFORM" = android ] || die "usage: scripts/verify.sh ios|android [--no-build]"
 command -v nsh >/dev/null || die "nsh not on PATH (curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.6.1 sh)"
-rm -rf "$OUT" && mkdir -p "$OUT" "$BUILD_DIR"
+[ ! -e "$OUT" ] || die "output directory already exists: $OUT (choose VERIFY_OUTPUT_DIR)"
+if [ "$NO_BUILD" != "--no-build" ] && [ -e "$BUILD_DIR" ]; then
+  die "build directory already exists: $BUILD_DIR (choose VERIFY_BUILD_DIR)"
+fi
+mkdir -p "$OUT" "$BUILD_DIR"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
 build() { # build <nsh package args...>; records build_seconds
@@ -162,7 +181,7 @@ verify_ios() {
         ')
       fi
     done
-    for assistant_case in offline-move mock-tool mock-followup weekly-why; do
+    for assistant_case in offline-move mock-tool mock-followup weekly-why mock-15-en mock-15-de manager-week offline-verdict; do
       link="$(assistant_link "$assistant_case")"
       pid=$(SIMCTL_CHILD_FIELDSAFETY_LINK="$link" xcrun simctl launch --terminate-running-process "$udid" "$BUNDLE_ID" | awk '{print $NF}')
       sleep "$AI_SETTLE"
@@ -227,7 +246,7 @@ verify_android() {
     if [ "$appearance" = light ]; then
       mem=$(adb shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
     fi
-    for assistant_case in offline-move mock-tool mock-followup weekly-why; do
+    for assistant_case in offline-move mock-tool mock-followup weekly-why mock-15-en mock-15-de manager-week offline-verdict; do
       link="$(assistant_link "$assistant_case")"
       adb shell "am start -a android.intent.action.VIEW -d '$link' -p $BUNDLE_ID" >/dev/null
       sleep "$AI_SETTLE"
@@ -244,7 +263,7 @@ verify_android() {
 verify_android_remote() {
   local host="$ANDROID_REMOTE"
   local serial="${ANDROID_SERIAL:-127.0.0.1:5555}"
-  local remote_dir="/tmp/hackstem-verify-$SHA"
+  local remote_dir="/tmp/hackstem-verify-$SHA-$RUN_ID"
   local abi
   abi=$(ssh "$host" "adb connect '$serial' >/dev/null 2>&1 || true; adb -s '$serial' wait-for-device; adb -s '$serial' shell getprop ro.product.cpu.abi | tr -d '\r'")
   [ -n "$abi" ] || die "remote android device not reachable on $host ($serial)"
@@ -283,12 +302,16 @@ REMOTE_REVERSED=1
 adb -s "$SERIAL" install -r "$DIR/FieldSafety.apk" >/dev/null
 ACTIVITY=$(adb -s "$SERIAL" shell cmd package resolve-activity --brief "$BUNDLE_ID" | tail -1 | tr -d '\r')
 assistant_link() {
-  local scenario="$1" common="$SCHEME?lang=en&tab=assistant&settings=0&sheet=none&range=24h&offline=0&reset=1"
+  local scenario="$1" common="$SCHEME?lang=en&role=technician&tab=assistant&settings=0&sheet=none&range=24h&offline=0&reset=1"
   case "$scenario" in
     offline-move) printf '%s\n' "$common&ai=offline&ask=Can%20I%20move%20this%20task%20from%20Tuesday%20to%20Wednesday%3F" ;;
     mock-tool) printf '%s\n' "$common&ai=mock&mock_url=$MOCK_URL_ENCODED&ask=Can%20I%20move%20this%20task%20from%20Tuesday%20to%20Wednesday%3F" ;;
     mock-followup) printf '%s\n' "$common&ai=mock&mock_url=$MOCK_URL_ENCODED&ask=Can%20I%20move%20this%20task%20from%20Tuesday%20to%20Wednesday%3F&ask=What%20about%20Thursday%3F" ;;
-    weekly-why) printf '%s\n' "$common&range=7d&ai=mock&mock_url=$MOCK_URL_ENCODED&why=weekly" ;;
+    weekly-why) printf '%s\n' "$SCHEME?lang=en&role=manager&tab=assistant&settings=0&sheet=none&range=7d&offline=0&reset=1&ai=mock&mock_url=$MOCK_URL_ENCODED&why=weekly" ;;
+    mock-15-en) printf '%s\n' "$common&ai=mock&mock_url=$MOCK_URL_ENCODED&ask=Can%20I%20start%20blade%20repair%20at%2015%3A00%3F" ;;
+    mock-15-de) printf '%s\n' "$SCHEME?lang=de&role=technician&tab=assistant&settings=0&sheet=none&range=24h&offline=0&reset=1&ai=mock&mock_url=$MOCK_URL_ENCODED&ask=Kann%20ich%20die%20Rotorblattreparatur%20um%2015%3A00%20beginnen%3F" ;;
+    manager-week) printf '%s\n' "$SCHEME?lang=en&role=manager&tab=assistant&settings=0&sheet=none&range=7d&offline=0&reset=1&ai=mock&mock_url=$MOCK_URL_ENCODED&ask=What%27s%20this%20week%27s%20plan%20for%20the%20crane%20crew%3F" ;;
+    offline-verdict) printf '%s\n' "$common&offline=1&ai=offline&ask=Can%20I%20start%20blade%20repair%20at%2015%3A00%3F" ;;
     *) exit 2 ;;
   esac
 }
@@ -324,7 +347,7 @@ for appearance in light dark; do
   if [ "$appearance" = light ]; then
     MEM=$(adb -s "$SERIAL" shell dumpsys meminfo "$BUNDLE_ID" | awk '/TOTAL PSS:/ {print int($3/1024); exit} /^ *TOTAL / {print int($2/1024); exit}')
   fi
-  for assistant_case in offline-move mock-tool mock-followup weekly-why; do
+  for assistant_case in offline-move mock-tool mock-followup weekly-why mock-15-en mock-15-de manager-week offline-verdict; do
     LINK=$(assistant_link "$assistant_case")
     adb -s "$SERIAL" shell "am start -a android.intent.action.VIEW -d '$LINK' -p $BUNDLE_ID" >/dev/null
     sleep "$AI_SETTLE"

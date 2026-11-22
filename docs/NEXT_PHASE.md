@@ -1,6 +1,8 @@
 # 赛前准备阶段规划（2026-11-21 → 12-02，比赛日 2026-12-03）
 
-本文档基于 `main` 1842acc，对照 [挑战说明](HackSTEM_Proposal_Organized.md) 和 [workshop 记录](HackSTEM-Hackathon-Workshop-20261119-Meeting-Transcript.md) 复核需求，列出差距，并给出赛前要完成的工作包。
+> **历史计划快照（2026-11-21）**：下文的“现状与差距”记录的是工作包启动前状态，不代表当前代码状态。交付进度以 [PLAN.md §9](../PLAN.md) 为准；本文件保留原工作包定义和实施背景。
+
+本文档最初基于 `main` 1842acc，对照 [挑战说明](HackSTEM_Proposal_Organized.md) 和 [workshop 记录](HackSTEM-Hackathon-Workshop-20261119-Meeting-Transcript.md) 复核需求，列出当时的差距和赛前工作包。
 
 **本阶段的两条原则**
 

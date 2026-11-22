@@ -1,3 +1,4 @@
+use hackstem_core::CacheStatus;
 use hackstem_core::Site;
 use nsh_base::{SheetEvent, button, sheet, theme};
 use nsh_core::prelude::*;
@@ -47,7 +48,45 @@ pub fn top_bar() -> impl IntoElement {
                         .child(icon_view(Icon::Settings, 20.0, || theme().foreground)),
                 ),
         )
-        .child(when(store.offline_mode, move || offline_banner(store)))
+        .child(when(store.offline_mode, move || {
+            view().px_4().pb_2().child(offline_banner(store))
+        }))
+}
+
+/// The padded column a scrolling tab page lays its sections in, with room
+/// at the bottom for the floating iOS tab bar.
+pub fn tab_page_content(store: AppStore) -> View {
+    view()
+        .p_4()
+        .pb(move || px(16.0 + store.tab_bar_height.get()))
+        .gap_4()
+}
+
+/// A fetch problem or fallback the user should know about.
+pub fn status_notice_text(store: AppStore) -> Text {
+    text(move || store.status_notice.get().unwrap_or_default().to_string())
+        .test_id("forecast-status-notice")
+        .text_xs()
+        .text_color(|| theme().muted_foreground)
+}
+
+fn status_dot(store: AppStore) -> View {
+    view()
+        .size(px(7.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .when(!reduce_motion(), |dot| {
+            dot.transition_colors().duration(FAST_MS)
+        })
+        .bg(move || {
+            if store.using_cached_forecast()
+                || store.forecast_source.get() == ForecastSource::Fixture
+            {
+                text_subtle()
+            } else {
+                go_tone().solid
+            }
+        })
 }
 
 fn site_picker_button(store: AppStore) -> impl IntoElement {
@@ -107,24 +146,7 @@ fn site_picker_button(store: AppStore) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    view()
-                        .size(px(7.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .when(!reduce_motion(), |dot| {
-                            dot.transition_colors().duration(FAST_MS)
-                        })
-                        .bg(move || {
-                            if store.using_cached_forecast()
-                                || store.forecast_source.get() == ForecastSource::Fixture
-                            {
-                                text_subtle()
-                            } else {
-                                go_tone().solid
-                            }
-                        }),
-                )
+                .child(status_dot(store))
                 .child(
                     text(move || forecast_update_summary(store))
                         .min_w(px(0.0))
@@ -169,8 +191,6 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .mx_4()
-        .mb_2()
         .px(px(14.0))
         .py(px(10.0))
         .rounded(px(12.0))
@@ -181,13 +201,11 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
                 if store.forecast_source.get() == ForecastSource::Fixture {
                     return t!("header_offline_demo");
                 }
-                let hours = store
-                    .cache_status
-                    .with(|cache| cache.remaining_horizon_hours);
-                if hours > 0 {
-                    t!("offline_banner_valid", hours = hours.to_string())
-                } else {
-                    t!("offline_banner_expired")
+                match offline_banner_copy(store.cache_status.get()) {
+                    OfflineBannerCopy::Valid(hours) => {
+                        t!("offline_banner_valid", hours = hours.to_string())
+                    }
+                    OfflineBannerCopy::Expired => t!("offline_banner_expired"),
                 }
             })
             .flex_1()
@@ -196,6 +214,20 @@ fn offline_banner(store: AppStore) -> impl IntoElement {
             .text_color(|| theme().foreground)
             .tabular_nums(),
         )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfflineBannerCopy {
+    Valid(usize),
+    Expired,
+}
+
+fn offline_banner_copy(cache: CacheStatus) -> OfflineBannerCopy {
+    if !cache.is_stale && cache.remaining_horizon_hours > 0 {
+        OfflineBannerCopy::Valid(cache.remaining_horizon_hours)
+    } else {
+        OfflineBannerCopy::Expired
+    }
 }
 
 pub fn site_picker_sheet() -> impl IntoElement {
@@ -406,4 +438,26 @@ fn coordinate_field(
             .test_id(id)
             .label(move || t!(key)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_cache_with_remaining_hours_uses_expired_banner_copy() {
+        let status = CacheStatus {
+            fetched_at_epoch_ms: 0,
+            age_hours: 9.0,
+            is_stale: true,
+            remaining_horizon_hours: 12,
+        };
+        assert_eq!(offline_banner_copy(status), OfflineBannerCopy::Expired);
+
+        let valid = CacheStatus {
+            is_stale: false,
+            ..status
+        };
+        assert_eq!(offline_banner_copy(valid), OfflineBannerCopy::Valid(12));
+    }
 }

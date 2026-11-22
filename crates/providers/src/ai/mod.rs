@@ -9,6 +9,8 @@ pub use tools::{
     AgentMessage, AgentTurnRequest, AgentTurnResponse, TokenUsage, ToolCall, ToolDefinition,
 };
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProviderError;
@@ -25,7 +27,7 @@ pub enum AiProtocolKind {
     Offline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiConfig {
     pub protocol: AiProtocolKind,
     pub base_url: String,
@@ -36,6 +38,20 @@ pub struct AiConfig {
     /// `config/app.toml`, not by field users. Anthropic and Gemini ignore it.
     #[serde(default)]
     pub reasoning_effort: String,
+}
+
+impl fmt::Debug for AiConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AiConfig")
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"***")
+            .field("model", &self.model)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,5 +96,29 @@ pub fn protocol_for(kind: AiProtocolKind) -> Option<Box<dyn AiProtocol>> {
         AiProtocolKind::Anthropic => Some(Box::new(anthropic::AnthropicProtocol)),
         AiProtocolKind::Gemini => Some(Box::new(gemini::GeminiProtocol)),
         AiProtocolKind::Offline => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AiConfig, AiProtocolKind};
+
+    #[test]
+    fn ai_config_debug_redacts_api_key_and_keeps_diagnostic_fields() {
+        let config = AiConfig {
+            protocol: AiProtocolKind::OpenAiChat,
+            base_url: "https://api.example.test/v1".into(),
+            api_key: "test-only-not-a-real-ai-key".into(),
+            model: "test-model".into(),
+            timeout_secs: 17,
+            reasoning_effort: "low".into(),
+        };
+
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(&config.api_key));
+        assert!(debug.contains("***"));
+        assert!(debug.contains("https://api.example.test/v1"));
+        assert!(debug.contains("test-model"));
+        assert!(debug.contains("17"));
     }
 }

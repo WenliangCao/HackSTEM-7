@@ -10,7 +10,7 @@ pub mod views;
 
 use nsh_base::theme;
 use nsh_core::{
-    AccessibilityState, Ripple,
+    AccessibilityState, PointerEvents, Ripple,
     mobile::{TabBarItem, tab_bar},
     platform::Os,
     prelude::*,
@@ -54,119 +54,122 @@ pub fn App() -> impl IntoElement {
         on_key("mod+r", move |_| store.refresh_forecast());
     }
 
+    let shell = if os() == Os::Ios {
+        ios_shell(store).into_element()
+    } else {
+        classic_shell(store).into_element()
+    };
     view()
         .flex_1()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .pb_keyboard()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .pt_safe_area()
-                        .px_safe_area()
-                        .child(views::top_bar::top_bar())
-                        .child(tab_content(store)),
-                )
-                .child(bottom_navigation(store)),
-        )
+        .child(shell)
         .child(views::decision::task_picker_sheet())
         .child(views::top_bar::site_picker_sheet())
         .child(views::settings::settings_sheet())
 }
 
-fn tab_content(store: AppStore) -> impl IntoElement {
-    let pull_distance = animated_value(0.0);
-    let pull_threshold = 64.0;
-    let content_offset = pull_distance.interpolate(&[0.0, pull_threshold], &[0.0, 28.0]);
-
+/// Android, desktop and web: the app's own top bar and tab bar around the
+/// selected tab, all kept above the keyboard.
+fn classic_shell(store: AppStore) -> impl IntoElement {
     view()
-        .test_id("tab-content")
         .flex_1()
         .min_h(px(0.0))
-        .overflow_hidden()
-        .when(matches!(os(), Os::Ios | Os::Android), |pane| {
-            pane.pan_values(None, Some(&pull_distance))
-                .pan_scroll_handoff(true)
-                .pan_enabled(move || store.active_tab.get() <= 1 && !store.loading_forecast.get())
-                .on_pan_end(move |event: &PanEvent| {
-                    if reduce_motion() {
-                        pull_distance.set(0.0);
-                    } else {
-                        pull_distance.timing(0.0, FAST_MS, Easing::EaseOut);
-                    }
-                    if !event.cancelled && event.value_y.unwrap_or(0.0) >= pull_threshold {
-                        store.refresh_forecast();
-                    }
-                })
-        })
-        .child(when(
-            move || {
-                store.loading_forecast.get()
-                    || (!store.offline_mode.get() && store.status_notice.with(Option::is_some))
-            },
-            move || {
-                text(move || {
-                    if store.loading_forecast.get() {
-                        t!("loading")
-                    } else {
-                        store.status_notice.get().unwrap_or_default().to_string()
-                    }
-                })
-                .test_id("forecast-status-notice")
-                .px_4()
-                .pb_2()
-                .text_xs()
-                .text_color(|| theme().muted_foreground)
-            },
-        ))
+        .pb_keyboard()
+        .child(main_column(store))
+        .child(vector_tab_bar(store, os() == Os::Android))
+}
+
+/// The top bar over the selected tab.
+fn main_column(store: AppStore) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .pt_safe_area()
+        .px_safe_area()
+        .child(views::top_bar::top_bar())
         .child(
             view()
+                .test_id("tab-content")
                 .flex_1()
                 .min_h(px(0.0))
-                .bind_translate_y(&content_offset)
-                .child(dynamic(move || {
-                    let tab = store.active_tab.get();
-                    untracked(|| match tab {
-                        0 => views::decision::decision_view().into_element(),
-                        1 => views::windows::windows_view().into_element(),
-                        2 => views::assistant::assistant_view().into_element(),
-                        _ => views::alerts::alerts_view().into_element(),
-                    })
-                })),
+                .child(when(
+                    move || !store.offline_mode.get() && store.status_notice.with(Option::is_some),
+                    move || views::top_bar::status_notice_text(store).px_4().pb_2(),
+                ))
+                .child(view().flex_1().min_h(px(0.0)).child(tab_view(store))),
         )
 }
 
-fn bottom_navigation(store: AppStore) -> impl IntoElement {
-    if os() == Os::Ios {
-        return view()
-            .flex_shrink_0()
-            .px_safe_area()
-            .child(
-                tab_bar()
-                    .items(move || {
-                        vec![
-                            TabBarItem::new(t!("tab_decision")).icon("checkmark.shield"),
-                            TabBarItem::new(t!("tab_windows")).icon("calendar.badge.clock"),
-                            TabBarItem::new(t!("tab_assistant")).icon("sparkles"),
-                            TabBarItem::new(t!("tab_alerts")).icon(if store.has_pending_alerts() {
-                                "bell.badge"
-                            } else {
-                                "bell"
-                            }),
-                        ]
-                    })
-                    .selected_index(store.active_tab)
-                    .on_change(move |index: &u32| store.active_tab.set(*index)),
-            )
-            .into_element();
-    }
+/// iOS: the same top bar, with the system tab bar (Liquid Glass) floating
+/// over the content so the content scrolls underneath it. Pages pad their
+/// ends by its height; the assistant keeps its composer above the keyboard.
+fn ios_shell(store: AppStore) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(main_column(store))
+        .child(
+            view()
+                .test_id("ios-tab-bar")
+                .absolute()
+                .left_0()
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .px_safe_area()
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    store.tab_bar_height.set(bounds.size.height.0);
+                })
+                // The keyboard covers the bar; fade it so it does not show
+                // through the keyboard's translucent edge.
+                .opacity(move || {
+                    if keyboard_height() > px(0.0) {
+                        0.0_f32
+                    } else {
+                        1.0
+                    }
+                })
+                .pointer_events(move || {
+                    if keyboard_height() > px(0.0) {
+                        PointerEvents::None
+                    } else {
+                        PointerEvents::Auto
+                    }
+                })
+                .child(
+                    tab_bar()
+                        .items(move || {
+                            vec![
+                                TabBarItem::new(t!("tab_decision")).icon("checkmark.shield"),
+                                TabBarItem::new(t!("tab_windows")).icon("calendar.badge.clock"),
+                                TabBarItem::new(t!("tab_assistant")).icon("sparkles"),
+                                TabBarItem::new(t!("tab_alerts")).icon(
+                                    if store.has_pending_alerts() {
+                                        "bell.badge"
+                                    } else {
+                                        "bell"
+                                    },
+                                ),
+                            ]
+                        })
+                        .selected_index(store.active_tab)
+                        .on_change(move |index: &u32| store.active_tab.set(*index)),
+                ),
+        )
+}
 
-    vector_tab_bar(store, os() == Os::Android).into_element()
+fn tab_view(store: AppStore) -> impl IntoElement {
+    dynamic(move || {
+        let tab = store.active_tab.get();
+        // A refresh pulled on the page this replaces ended with that page.
+        untracked(|| store.pulling_to_refresh.set(false));
+        untracked(|| match tab {
+            0 => views::decision::decision_view().into_element(),
+            1 => views::windows::windows_view().into_element(),
+            2 => views::assistant::assistant_view().into_element(),
+            _ => views::alerts::alerts_view().into_element(),
+        })
+    })
 }
 
 fn vector_tab_bar(store: AppStore, android: bool) -> impl IntoElement {
@@ -319,9 +322,9 @@ mod shell_tests {
         app.back()?;
         assert!(app.screen().selected("id:nav-tab-decision")?);
         let cache_key = "hackstem.forecast.v1.zaragoza";
-        app.drag("id:tab-content", point(px(0.0), px(24.0)))?;
+        app.drag("id:task-context-row", point(px(0.0), px(24.0)))?;
         assert!(!storage.entries().contains_key(cache_key));
-        app.drag("id:tab-content", point(px(0.0), px(100.0)))?;
+        app.drag("id:task-context-row", point(px(0.0), px(300.0)))?;
         assert!(storage.entries().contains_key(cache_key));
         app.press("id:site-picker-btn")?;
         app.clear("id:custom-site-name-input")?;

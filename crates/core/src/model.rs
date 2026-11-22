@@ -605,6 +605,9 @@ pub struct ScheduledAlert {
     pub detail: String,
     pub hazards: Vec<MetricKind>,
     pub based_on_cache_age_hours: f64,
+    /// Same stale verdict as the assessment, so every view labels the cache alike.
+    #[serde(default)]
+    pub based_on_stale_cache: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,8 +3,8 @@
 //! iOS passes one at launch in `FIELDSAFETY_LINK` (`SIMCTL_CHILD_FIELDSAFETY_LINK`),
 //! because `simctl openurl` shows a confirmation alert.
 
-use hackstem_core::LocaleCode;
 use hackstem_core::config::{decode_base64_flexible, parse_mwe_config, parse_tasks_config};
+use hackstem_core::{LocaleCode, Role};
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, WeatherProviderKind};
@@ -17,6 +17,7 @@ pub struct LinkTarget {
     pub settings: Option<bool>,
     pub sheet: Option<SheetTarget>,
     pub range_7d: Option<bool>,
+    pub role: Option<Role>,
     pub offline: Option<bool>,
     pub ai: Option<AiTarget>,
     pub locale: Option<LocaleCode>,
@@ -72,6 +73,13 @@ pub fn parse(url: &str) -> LinkTarget {
                 target.range_7d = match value.as_str() {
                     "7d" | "7days" => Some(true),
                     "24h" => Some(false),
+                    _ => None,
+                }
+            }
+            "role" => {
+                target.role = match value.as_str() {
+                    "manager" | "site_manager" => Some(Role::SiteManager),
+                    "technician" | "site_technician" => Some(Role::SiteTechnician),
                     _ => None,
                 }
             }
@@ -156,6 +164,9 @@ fn apply(store: AppStore, url: &str) {
                 store.task_sheet_open.set(true);
             }
         }
+    }
+    if let Some(role) = target.role {
+        store.select_role(role);
     }
     if let Some(ai) = target.ai {
         let mut config = store.configured_ai();
@@ -361,6 +372,19 @@ mod tests {
             Some(LocaleCode::Es)
         );
         assert_eq!(parse("fieldsafety://open?lang=fr").locale, None);
+    }
+
+    #[test]
+    fn parses_role_overrides_for_mock_scenarios() {
+        assert_eq!(
+            parse("fieldsafety://open?role=manager").role,
+            Some(Role::SiteManager)
+        );
+        assert_eq!(
+            parse("fieldsafety://open?role=technician").role,
+            Some(Role::SiteTechnician)
+        );
+        assert_eq!(parse("fieldsafety://open?role=unknown").role, None);
     }
 
     #[test]

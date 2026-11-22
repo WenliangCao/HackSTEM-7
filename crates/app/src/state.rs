@@ -7,7 +7,7 @@ use hackstem_core::agent::{
     preload_copilot_context, record_tool_output, validate_grounding,
 };
 use hackstem_core::planner::{WeeklyPlan, configured_manager_tasks, plan_week};
-use hackstem_core::tools::{ToolContext, execute_tool, tool_descriptors};
+use hackstem_core::tools::{ToolContext, VerdictCard, execute_tool, tool_descriptors};
 use hackstem_core::{
     Action, AdvisorOutput, AlertSeverity, AppConfig, AssessmentReport, CacheStatus, DailyBriefing,
     EvalOptions, ForecastSeries, LocaleCode, MyWeatherEnergyConfig, ParsedIntent, PlannedPeriod,
@@ -36,6 +36,32 @@ use nsh_core::platform::Locale;
 use nsh_core::prelude::*;
 
 use crate::{ios_notif, net, store};
+
+// Mirrors ToolContext's fields so call sites share one construction path.
+#[allow(clippy::too_many_arguments)]
+fn build_tool_context<'a>(
+    sites: &'a [Site],
+    forecasts: &'a BTreeMap<String, ForecastSeries>,
+    default_site_id: &'a str,
+    default_task_id: &'a TaskId,
+    tasks: &'a TasksConfig,
+    role: Role,
+    locale: LocaleCode,
+    today: chrono::NaiveDate,
+    eval_options: EvalOptions,
+) -> ToolContext<'a> {
+    ToolContext {
+        sites,
+        forecasts,
+        default_site_id,
+        default_task_id,
+        tasks,
+        role,
+        locale,
+        today,
+        eval_options,
+    }
+}
 
 pub const EMBEDDED_EN_TOML: &str = include_str!("../locales/en.toml");
 pub const EMBEDDED_DE_TOML: &str = include_str!("../locales/de.toml");
@@ -177,6 +203,17 @@ pub struct ChatMessage {
     pub text: SharedString,
     pub source: SharedString,
     pub verdict: Option<Action>,
+    pub verdict_lines: Vec<String>,
+    /// The verdict lines in parts, as the assistant lays them out.
+    pub verdict_cards: Vec<VerdictCard>,
+    pub tool_cards: Vec<ToolCardEntry>,
+    pub fallback_notice: Option<SharedString>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatMessageDetails {
+    pub verdict_lines: Vec<String>,
+    pub verdict_cards: Vec<VerdictCard>,
     pub tool_cards: Vec<ToolCardEntry>,
     pub fallback_notice: Option<SharedString>,
 }
@@ -203,6 +240,10 @@ pub struct AppStore {
     pub locale: Signal<LocaleCode>,
     pub settings_open: Signal<bool>,
     pub site_sheet_open: Signal<bool>,
+    /// Height of the floating iOS tab bar, so scroll content can clear it.
+    pub tab_bar_height: Signal<f32>,
+    /// The user pulled a tab to refresh: drives the native spinner.
+    pub pulling_to_refresh: Signal<bool>,
     pub task_sheet_open: Signal<bool>,
     pub windows_range_7d: Signal<bool>,
     pub weekly_plan_crew_size: Signal<usize>,
@@ -238,6 +279,10 @@ pub struct AppStore {
     scheduled_briefing_ids: Stored<Vec<String>>,
     running_fetch: Stored<Option<Spawned<()>>>,
     running_ai: Stored<Option<Spawned<()>>>,
+    /// The app's owner: background work runs under it, so a page or sheet
+    /// closing (its own owner going) never cancels a fetch half way and
+    /// leaves a loading flag on.
+    owner: Owner,
     running_alert_polish: Stored<Option<Spawned<()>>>,
     copilot_history: Stored<AgentConversation>,
     pending_deeplink_asks: Stored<VecDeque<String>>,
@@ -335,7 +380,7 @@ impl AppStore {
             .unwrap_or(0);
 
         let planned = compute_planned_period(&initial_forecast, 0, 8, 8);
-        let now_ms = reference_now_ms(&initial_forecast);
+        let now_ms = effective_now_ms(&initial_forecast);
         let eval_opts = EvalOptions {
             now_epoch_ms: now_ms,
             stale_after_hours: app_config.stale_after_hours,
@@ -402,6 +447,8 @@ impl AppStore {
             locale: signal(initial_locale),
             settings_open: signal(false),
             site_sheet_open: signal(false),
+            tab_bar_height: signal(0.0),
+            pulling_to_refresh: signal(false),
             task_sheet_open: signal(false),
             windows_range_7d: signal(initial_role == Role::SiteManager),
             weekly_plan_crew_size: signal(1),
@@ -436,6 +483,7 @@ impl AppStore {
             scheduled_briefing_ids: stored(initial_briefing_ids),
             running_fetch: stored(None),
             running_ai: stored(None),
+            owner: Owner::current(),
             running_alert_polish: stored(None),
             copilot_history: stored(AgentConversation::new()),
             pending_deeplink_asks: stored(VecDeque::new()),
@@ -569,7 +617,7 @@ impl AppStore {
                 chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid fallback date")
             });
         let eval_opts = EvalOptions {
-            now_epoch_ms: reference_now_ms(&forecast),
+            now_epoch_ms: effective_now_ms(&forecast),
             stale_after_hours: self.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: self.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(self.app_config.with(|c| c.working_hours)),
@@ -789,7 +837,7 @@ impl AppStore {
         let buffer_hours = self.app_config.with(|c| c.post_window_buffer_hours);
         let default_working_hours = Some(self.app_config.with(|c| c.working_hours));
 
-        let now_ms = reference_now_ms(&forecast);
+        let now_ms = effective_now_ms(&forecast);
         let planned = compute_planned_period(&forecast, day_offset, start_hour, duration);
         let spec = self.task_spec(&task);
         let eval_opts = EvalOptions {
@@ -876,7 +924,7 @@ impl AppStore {
         };
         let store = *self;
         let timeout_secs = cfg.timeout_secs.max(1);
-        let task = spawn(async move {
+        let task = store.spawn_kept(async move {
             let polished = net::execute_http_with_timeout(request, timeout_secs)
                 .await
                 .and_then(|response| {
@@ -931,6 +979,31 @@ impl AppStore {
         self.recompute();
     }
 
+    /// Runs `future` under the app's owner rather than the page or sheet
+    /// that started it.
+    fn spawn_kept<T: 'static>(
+        &self,
+        future: impl std::future::Future<Output = T> + 'static,
+    ) -> Spawned<T> {
+        self.owner.run(|| spawn(future))
+    }
+
+    /// Pull to refresh: the native spinner shows for at least a moment (a
+    /// demo forecast reloads instantly, and a spinner that vanishes under the
+    /// finger reads as a stutter), then until the fetch ends.
+    pub fn pull_to_refresh(&self) {
+        let store = *self;
+        store.pulling_to_refresh.set(true);
+        store.refresh_forecast();
+        store.spawn_kept(async move {
+            timer(std::time::Duration::from_millis(600)).await;
+            while store.loading_forecast.get_untracked() {
+                timer(std::time::Duration::from_millis(100)).await;
+            }
+            store.pulling_to_refresh.set(false);
+        });
+    }
+
     pub fn refresh_forecast(&self) {
         let store = *self;
         if let Some(prev) = store.running_fetch.replace(None) {
@@ -980,7 +1053,7 @@ impl AppStore {
         store.loading_forecast.set(true);
         store.status_notice.set(None);
 
-        let task = spawn(async move {
+        let task = store.spawn_kept(async move {
             let result = fetch_forecast(kind, &providers_cfg, &spec, now_ms).await;
 
             store.loading_forecast.set(false);
@@ -990,10 +1063,16 @@ impl AppStore {
                     store.apply_forecast(series, source, true);
                     let report = store.report.get_untracked();
                     if report.action != Action::Go || report.risk_level != RiskLevel::Low {
+                        let task_name = store.task_spec(&report.task).name;
+                        let (title, body) = format_safety_notification(
+                            &report,
+                            store.locale.get_untracked(),
+                            &task_name,
+                        );
                         let _ = show_notification(Notification::new(
                             format!("forecast:{}:{}", report.site.id, report.task.slug()),
-                            format!("{} — {:?}", report.task.short_label(), report.action),
-                            store.sms_preview.get_untracked().to_string(),
+                            title,
+                            body,
                         ))
                         .await;
                     }
@@ -1029,17 +1108,18 @@ impl AppStore {
             Ok(r) => r,
             Err(_) => return,
         };
-        store.loading_ai.set(true);
+        // The decision page's explanation: its own work, not the assistant's,
+        // so it never shows "evaluating" there or blocks a question.
         let model_label = SharedString::from(if cfg.model.trim().is_empty() {
             ai_protocol_display_name(cfg.protocol, locale).to_owned()
         } else {
             cfg.model.clone()
         });
-        let task = spawn(async move {
-            let reply = net::execute_http(req)
+        let timeout_secs = cfg.timeout_secs.max(1);
+        let task = store.spawn_kept(async move {
+            let reply = net::execute_http_with_timeout(req, timeout_secs)
                 .await
                 .and_then(|resp| proto.parse_response(&resp).map_err(|e| e.to_string()));
-            store.loading_ai.set(false);
             if let Ok(text) = reply {
                 let mut base = offline_advisor::explain_assessment(&report, locale);
                 base.why = text.trim().to_owned();
@@ -1081,8 +1161,9 @@ impl AppStore {
             }
         };
         store.ai_test_status.set("Testing connection...".into());
-        spawn(async move {
-            match net::execute_http(req).await {
+        let timeout_secs = cfg.timeout_secs.max(1);
+        store.spawn_kept(async move {
+            match net::execute_http_with_timeout(req, timeout_secs).await {
                 Ok(resp) => match proto.parse_response(&resp) {
                     Ok(text) => store
                         .ai_test_status
@@ -1239,7 +1320,7 @@ impl AppStore {
         let current_task = store.task_id.get_untracked();
         let current_task_spec = store.task_spec(&current_task);
         let eval_opts = EvalOptions {
-            now_epoch_ms: reference_now_ms(&forecast),
+            now_epoch_ms: effective_now_ms(&forecast),
             stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
@@ -1299,28 +1380,32 @@ impl AppStore {
             } else {
                 None
             };
-            store.push_chat_with_tools(
+            store.push_chat_with_verdict_lines(
                 false,
                 reply.text,
                 SharedString::from(reply.source_label),
                 reply.verdict,
-                cards,
-                notice,
+                ChatMessageDetails {
+                    verdict_lines: reply.verdict_lines,
+                    verdict_cards: reply.verdict_cards,
+                    tool_cards: cards,
+                    fallback_notice: notice,
+                },
             );
         };
 
         let run_offline = || {
-            let ctx = ToolContext {
-                sites: &known_sites,
-                forecasts: &forecasts_map,
-                default_site_id: &site.id,
-                default_task_id: &current_task,
-                tasks: &tasks,
+            let ctx = build_tool_context(
+                &known_sites,
+                &forecasts_map,
+                &site.id,
+                &current_task,
+                &tasks,
                 role,
                 locale,
                 today,
-                eval_options: eval_opts,
-            };
+                eval_opts,
+            );
             offline_copilot_answer(&trimmed, &ctx, &history_snapshot, &[], None)
         };
 
@@ -1342,17 +1427,17 @@ impl AppStore {
         } else {
             cfg.model.trim().to_owned()
         };
-        let context = preload_copilot_context(&ToolContext {
-            sites: &known_sites,
-            forecasts: &forecasts_map,
-            default_site_id: &site.id,
-            default_task_id: &current_task,
-            tasks: &tasks,
+        let context = preload_copilot_context(&build_tool_context(
+            &known_sites,
+            &forecasts_map,
+            &site.id,
+            &current_task,
+            &tasks,
             role,
             locale,
             today,
-            eval_options: eval_opts,
-        });
+            eval_opts,
+        ));
         let system = build_copilot_system_prompt(
             role,
             locale,
@@ -1375,7 +1460,7 @@ impl AppStore {
         let mut driver = driver.with_context(context);
 
         store.loading_ai.set(true);
-        spawn(async move {
+        store.spawn_kept(async move {
             let final_reply = loop {
                 match step {
                     AgentStep::Finished(reply) => break reply,
@@ -1394,17 +1479,17 @@ impl AppStore {
                         let http_req = match proto.build_tool_request(&cfg, &turn_req) {
                             Ok(req) => req,
                             Err(err) => {
-                                let ctx = ToolContext {
-                                    sites: &known_sites,
-                                    forecasts: &forecasts_map,
-                                    default_site_id: &site.id,
-                                    default_task_id: &current_task,
-                                    tasks: &tasks,
+                                let ctx = build_tool_context(
+                                    &known_sites,
+                                    &forecasts_map,
+                                    &site.id,
+                                    &current_task,
+                                    &tasks,
                                     role,
                                     locale,
                                     today,
-                                    eval_options: eval_opts,
-                                };
+                                    eval_opts,
+                                );
                                 break driver.fail_offline(&err.to_string(), |reason, recs, q| {
                                     offline_copilot_answer(
                                         q,
@@ -1424,17 +1509,17 @@ impl AppStore {
                                 });
                         match parsed {
                             Ok(model_turn) => {
-                                let ctx = ToolContext {
-                                    sites: &known_sites,
-                                    forecasts: &forecasts_map,
-                                    default_site_id: &site.id,
-                                    default_task_id: &current_task,
-                                    tasks: &tasks,
+                                let ctx = build_tool_context(
+                                    &known_sites,
+                                    &forecasts_map,
+                                    &site.id,
+                                    &current_task,
+                                    &tasks,
                                     role,
                                     locale,
                                     today,
-                                    eval_options: eval_opts,
-                                };
+                                    eval_opts,
+                                );
                                 let calls: Vec<CopilotToolCall> = model_turn
                                     .tool_calls
                                     .into_iter()
@@ -1460,17 +1545,17 @@ impl AppStore {
                                 );
                             }
                             Err(err) => {
-                                let ctx = ToolContext {
-                                    sites: &known_sites,
-                                    forecasts: &forecasts_map,
-                                    default_site_id: &site.id,
-                                    default_task_id: &current_task,
-                                    tasks: &tasks,
+                                let ctx = build_tool_context(
+                                    &known_sites,
+                                    &forecasts_map,
+                                    &site.id,
+                                    &current_task,
+                                    &tasks,
                                     role,
                                     locale,
                                     today,
-                                    eval_options: eval_opts,
-                                };
+                                    eval_opts,
+                                );
                                 break driver.fail_offline(&err, |reason, recs, q| {
                                     offline_copilot_answer(
                                         q,
@@ -1505,7 +1590,7 @@ impl AppStore {
             store.planned_duration_hours.get_untracked(),
         );
         let eval_opts = EvalOptions {
-            now_epoch_ms: reference_now_ms(&forecast),
+            now_epoch_ms: effective_now_ms(&forecast),
             stale_after_hours: store.app_config.with(|c| c.stale_after_hours),
             post_window_buffer_hours: store.app_config.with(|c| c.post_window_buffer_hours),
             default_working_hours: Some(store.app_config.with(|c| c.working_hours)),
@@ -1516,17 +1601,17 @@ impl AppStore {
                 let offline = offline_advisor::explain_what_if(&result, locale);
                 let known_sites = store.sites.get_untracked();
                 let forecasts_map = store.build_forecasts_map();
-                let ctx = ToolContext {
-                    sites: &known_sites,
-                    forecasts: &forecasts_map,
-                    default_site_id: &parsed.site,
-                    default_task_id: &parsed.task,
-                    tasks: &tasks,
+                let ctx = build_tool_context(
+                    &known_sites,
+                    &forecasts_map,
+                    &parsed.site,
+                    &parsed.task,
+                    &tasks,
                     role,
                     locale,
-                    today: planned.start.date(),
-                    eval_options: eval_opts,
-                };
+                    planned.start.date(),
+                    eval_opts,
+                );
                 let (tool_name, tool_args) = match parsed.intent {
                     WhatIfIntentKind::EarliestWindow => (
                         "find_windows",
@@ -1590,8 +1675,9 @@ impl AppStore {
                         } else {
                             cfg.model.clone()
                         });
-                        spawn(async move {
-                            let text = net::execute_http(req)
+                        let timeout_secs = cfg.timeout_secs.max(1);
+                        store.spawn_kept(async move {
+                            let text = net::execute_http_with_timeout(req, timeout_secs)
                                 .await
                                 .and_then(|resp| {
                                     proto.parse_response(&resp).map_err(|e| e.to_string())
@@ -1674,12 +1760,14 @@ impl AppStore {
     pub fn send_test_notification(&self) {
         let store = *self;
         let report = store.report.get_untracked();
-        let body = store.sms_preview.get_untracked().to_string();
-        spawn(async move {
+        let task_name = store.task_spec(&report.task).name;
+        let (title, body) =
+            format_safety_notification(&report, store.locale.get_untracked(), &task_name);
+        store.spawn_kept(async move {
             let perm = request_notification_permission().await;
             let shown = show_notification(Notification::new(
                 format!("manual:{}", report.task.slug()),
-                format!("{} — {:?}", report.task.short_label(), report.action),
+                title,
                 body,
             ))
             .await;
@@ -1708,6 +1796,27 @@ impl AppStore {
         tool_cards: Vec<ToolCardEntry>,
         fallback_notice: Option<SharedString>,
     ) {
+        self.push_chat_with_verdict_lines(
+            is_user,
+            text,
+            source,
+            verdict,
+            ChatMessageDetails {
+                tool_cards,
+                fallback_notice,
+                ..ChatMessageDetails::default()
+            },
+        );
+    }
+
+    pub fn push_chat_with_verdict_lines(
+        &self,
+        is_user: bool,
+        text: String,
+        source: SharedString,
+        verdict: Option<Action>,
+        details: ChatMessageDetails,
+    ) {
         let id = self.next_id();
         self.chat_messages.update(|list| {
             list.push(ChatMessage {
@@ -1716,8 +1825,10 @@ impl AppStore {
                 text: text.into(),
                 source,
                 verdict,
-                tool_cards,
-                fallback_notice,
+                verdict_lines: details.verdict_lines,
+                verdict_cards: details.verdict_cards,
+                tool_cards: details.tool_cards,
+                fallback_notice: details.fallback_notice,
             });
         });
     }
@@ -1934,7 +2045,7 @@ fn load_fixture_forecast(site: &Site) -> ForecastSeries {
         .expect("embedded Hardegsen fixture is valid")
 }
 
-fn reference_now_ms(forecast: &ForecastSeries) -> i64 {
+pub(crate) fn effective_now_ms(forecast: &ForecastSeries) -> i64 {
     if forecast.source == "fixture" {
         forecast.fetched_at_epoch_ms
     } else {
@@ -1953,9 +2064,27 @@ fn compute_planned_period(
     start_hour: u32,
     duration_hours: u32,
 ) -> PlannedPeriod {
+    compute_planned_period_at(
+        forecast,
+        effective_now_ms(forecast),
+        day_offset,
+        start_hour,
+        duration_hours,
+    )
+}
+
+fn compute_planned_period_at(
+    forecast: &ForecastSeries,
+    now_ms: i64,
+    day_offset: i64,
+    start_hour: u32,
+    duration_hours: u32,
+) -> PlannedPeriod {
     let base_date = forecast
         .hours
-        .first()
+        .iter()
+        .find(|hour| hour.epoch_ms >= now_ms)
+        .or_else(|| forecast.hours.last())
         .map(|h| h.local_time.date())
         .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
     let target_date = base_date + Duration::days(day_offset);
@@ -1965,6 +2094,51 @@ fn compute_planned_period(
     );
     let end = start + Duration::hours(i64::from(duration_hours.max(1)));
     PlannedPeriod { start, end }
+}
+
+pub(crate) fn format_safety_notification(
+    report: &AssessmentReport,
+    locale: LocaleCode,
+    configured_task_name: &str,
+) -> (String, String) {
+    let advice = offline_advisor::explain_assessment(report, locale);
+    let (localized_task, what_details) = advice
+        .what
+        .split_once(" — ")
+        .map_or((report.task.short_label(), None), |(task, details)| {
+            (task, Some(details))
+        });
+    let task = match &report.task {
+        TaskId::Custom(_) if !configured_task_name.trim().is_empty() => {
+            configured_task_name.trim().to_owned()
+        }
+        TaskId::Custom(slug) => slug.replace('_', " "),
+        _ => localized_task.to_owned(),
+    };
+    let what = what_details.map_or_else(|| task.clone(), |details| format!("{task} — {details}"));
+    let action = match (locale, report.action) {
+        (LocaleCode::En, Action::Go) => "Go",
+        (LocaleCode::De, Action::Go) => "Freigabe",
+        (LocaleCode::Es, Action::Go) => "Adelante",
+        (LocaleCode::En, Action::Delay) => "Wait",
+        (LocaleCode::De, Action::Delay) => "Warten",
+        (LocaleCode::Es, Action::Delay) => "Esperar",
+        (LocaleCode::En, Action::NoGo) => "No-go",
+        (LocaleCode::De, Action::NoGo) => "Stopp",
+        (LocaleCode::Es, Action::NoGo) => "Detener",
+    };
+    let body = [
+        what,
+        advice.why,
+        advice.who,
+        advice.action_text,
+        advice.when_improves.unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    (format!("{task} — {action}"), body)
 }
 
 fn to_provider_message(message: &CopilotMessage) -> ProviderAgentMessage {
@@ -2165,5 +2339,123 @@ mod forecast_fetch_error_tests {
             ),
             ForecastFetchError::NetworkOffline
         );
+    }
+}
+
+#[cfg(test)]
+mod w2_regression_tests {
+    use super::*;
+    use chrono::Timelike;
+
+    fn fixture_forecast() -> ForecastSeries {
+        let site = config::load_embedded_sites_config()
+            .expect("embedded sites")
+            .sites
+            .into_iter()
+            .find(|site| site.id == "hardegsen")
+            .expect("Hardegsen site");
+        let spec = WeatherFetchSpec {
+            site,
+            from_epoch_ms: 0,
+            to_epoch_ms: 0,
+            forecast_days: 2,
+        };
+        FixtureProvider
+            .parse_responses(&spec, &[], 0)
+            .expect("embedded forecast")
+    }
+
+    fn delay_report() -> AssessmentReport {
+        let forecast = fixture_forecast();
+        let task_id = TaskId::SiteAccess;
+        let tasks = config::load_embedded_tasks_config().expect("embedded tasks");
+        let task = tasks.find(&task_id).expect("site access task");
+        let date = forecast.hours[0].local_time.date();
+        let planned = PlannedPeriod {
+            start: date.and_hms_opt(8, 0, 0).expect("valid start"),
+            end: date.and_hms_opt(16, 0, 0).expect("valid end"),
+        };
+        let mut report = evaluator::evaluate(
+            &forecast,
+            Role::SiteManager,
+            task,
+            planned,
+            EvalOptions::new(forecast.fetched_at_epoch_ms),
+        );
+        report.action = Action::Delay;
+        report.risk_level = RiskLevel::Caution;
+        report
+    }
+
+    #[test]
+    fn safety_notification_localizes_task_action_and_summary_in_german_and_spanish() {
+        let report = delay_report();
+        let (title, body) = format_safety_notification(&report, LocaleCode::De, "");
+        assert_eq!(title, "Standortzugang — Warten");
+        assert!(body.contains("Standortzugang"));
+        assert!(body.contains("Beginn auf das empfohlene Zeitfenster verschieben"));
+        assert!(!title.contains("Delay"));
+        assert!(!title.contains("NoGo"));
+        assert!(!body.contains("Delay"));
+        assert!(!body.contains("NoGo"));
+        assert!(!body.contains("[SAFE-ALERT]"));
+        assert!(!body.split_whitespace().any(|word| word == "12-03"));
+
+        let (title, body) = format_safety_notification(&report, LocaleCode::Es, "");
+        assert_eq!(title, "Acceso al emplazamiento — Esperar");
+        assert!(body.contains("Acceso al emplazamiento"));
+        assert!(body.contains("Aplace el inicio hasta la ventana recomendada"));
+        assert!(!title.contains("Delay"));
+        assert!(!title.contains("NoGo"));
+        assert!(!body.contains("Delay"));
+        assert!(!body.contains("NoGo"));
+        assert!(!body.contains("[SAFE-ALERT]"));
+        assert!(!body.split_whitespace().any(|word| word == "12-03"));
+    }
+
+    #[test]
+    fn safety_notification_uses_custom_task_spec_name() {
+        let mut task = config::load_embedded_tasks_config()
+            .expect("embedded tasks")
+            .find(&TaskId::SiteAccess)
+            .expect("site access task")
+            .clone();
+        task.id = TaskId::Custom("custom_electrical_inspection".into());
+        task.name = "Electrical inspection".into();
+
+        let mut report = delay_report();
+        report.task = task.id.clone();
+        let (title, body) = format_safety_notification(&report, LocaleCode::En, &task.name);
+
+        assert!(title.contains(&task.name), "{title}");
+        assert!(!title.contains("custom electrical inspection"), "{title}");
+        assert!(body.contains(&task.name), "{body}");
+        assert!(!body.contains("custom electrical inspection"), "{body}");
+
+        let (fallback_title, fallback_body) =
+            format_safety_notification(&report, LocaleCode::En, "");
+        assert!(fallback_title.contains("custom electrical inspection"));
+        assert!(fallback_body.contains("custom electrical inspection"));
+    }
+
+    #[test]
+    fn planned_period_uses_upcoming_local_day_but_keeps_fixture_day() {
+        let mut forecast = fixture_forecast();
+        let first_day = forecast.hours[0].local_time.date();
+        let today = forecast
+            .hours
+            .iter()
+            .find(|hour| hour.local_time.date() > first_day && hour.local_time.hour() == 10)
+            .expect("second-day 10:00 hour");
+        forecast.source = "open_meteo".into();
+
+        let planned = compute_planned_period_at(&forecast, today.epoch_ms, 0, 8, 8);
+        assert_eq!(planned.start.date(), today.local_time.date());
+        assert_ne!(planned.start.date(), first_day);
+
+        forecast.source = "fixture".into();
+        let fixture_planned =
+            compute_planned_period_at(&forecast, effective_now_ms(&forecast), 0, 8, 8);
+        assert_eq!(fixture_planned.start.date(), first_day);
     }
 }

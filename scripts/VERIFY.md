@@ -10,15 +10,16 @@ Everything goes through the private GitHub repo `origin`.
 - starts the local `llm-mock` and waits for `GET /health`;
 - boots iPhone 18 Pro (iOS) or an emulator (Android);
 - opens each tab (decision, windows, assistant, alerts) plus the settings sheet;
-- takes the baseline screenshots and four Copilot acceptance screenshots in both light and dark appearance;
-- writes the output to `verify/<short-sha>/<platform>/`.
+- takes the baseline screenshots and eight Copilot scenarios in both light and dark appearance;
+- writes each run to a unique `verify/<short-sha>/<platform>-<run-id>/` directory.
 
 The output contains:
 
-- `light-*.png`, `dark-*.png`: 26 screenshots (13 screens × light/dark).
+- `light-*.png`, `dark-*.png`: 34 screenshots (17 screens × light/dark).
   - Baseline: `decision`, `windows`, `windows-7d`, `assistant`, `alerts`, `settings`, `site-sheet`, `task-sheet`, `offline`.
-  - Copilot: `assistant-offline-move`, `assistant-mock-tool`, `assistant-mock-followup`, `assistant-weekly-why`.
-  - The four Copilot links cover the Tuesday-to-Wednesday offline answer, an `llm-mock` answer with a tool card, the Thursday follow-up after the first turn, and the weekly-plan Why route through `plan_week`.
+  - Existing Copilot: `assistant-offline-move`, `assistant-mock-tool`, `assistant-mock-followup`, `assistant-weekly-why`.
+  - Round 3: `assistant-mock-15-en`, `assistant-mock-15-de`, `assistant-manager-week`, `assistant-offline-verdict`.
+  - The added scenarios cover deterministic assessment plus verified window recommendation in English and German, a manager's 7-day `plan_week`, and an offline verdict.
 - `metrics.json`: device, OS, build seconds, artifact bytes, launch ms, `memory_footprint_mb`.
   - **Memory methodology (`memory_footprint_mb`)**:
     - **iOS**: `phys_footprint` in MB via `footprint -f bytes --noCategories -p <pid>` (dirty + compressed app footprint, excluding shared system libraries).
@@ -26,9 +27,9 @@ The output contains:
 - `build.log`.
 - `llm-mock.log`: local development server output. It uses only the public placeholder key configured by the app; no real API key is read or logged.
 
-Screens are reached through `fieldsafety://open?tab=<name>&settings=<0|1>` (`crates/app/src/deeplink.rs`). Assistant scenarios use `ai=offline|mock`, `reset=1`, and one or more ordered `ask=` parameters; `why=weekly` calls the same store entry point as the weekly-plan Why button. On iOS each link arrives at launch as `FIELDSAFETY_LINK`; on Android it arrives as a VIEW intent. Keep this module and the `schemes` entry in `crates/app/nsh.json` when refactoring.
+Screens are reached through `fieldsafety://open?tab=<name>&settings=<0|1>` (`crates/app/src/deeplink.rs`). Assistant scenarios use `ai=offline|mock`, `role=manager|technician`, `reset=1`, and one or more ordered `ask=` parameters; `why=weekly` calls the same store entry point as the weekly-plan Why button. On iOS each link arrives at launch as `FIELDSAFETY_LINK`; on Android it arrives as a VIEW intent. Keep this module and the `schemes` entry in `crates/app/nsh.json` when refactoring.
 
-The mock defaults to `http://127.0.0.1:8788/v1`. Set `LLM_MOCK_PORT` to select another port, or set `FIELDSAFETY_LLM_MOCK_URL` to a loopback OpenAI base URL with an explicit port. `AI_SETTLE_SECONDS` controls how long assistant screenshots wait for tool calls and answers (default 6 seconds). iOS simulators share host loopback. The local Android branch sets `adb reverse`; the remote Oracle branch opens a temporary SSH reverse tunnel and runs `adb reverse` inside the remote container. Both Android paths stop before creating a reverse when that local TCP port already appears in the device's reverse list, leaving the existing mapping intact. A mapping created by this script is removed on exit, and the mock is stopped.
+The mock defaults to `http://127.0.0.1:8788/v1`. Set `LLM_MOCK_PORT` to select another port, or set `FIELDSAFETY_LLM_MOCK_URL` to a loopback OpenAI base URL with an explicit port. `AI_SETTLE_SECONDS` controls how long assistant screenshots wait for tool calls and answers (default 6 seconds). `VERIFY_OUTPUT_DIR` and `VERIFY_BUILD_DIR` override the unique output and package directories. iOS simulators share host loopback. The local Android branch sets `adb reverse`; the remote Oracle branch opens a temporary SSH reverse tunnel and runs `adb reverse` inside the remote container. Both Android paths stop before creating a reverse when that local TCP port already appears in the device's reverse list, leaving the existing mapping intact. A mapping created by this script is removed on exit, and the mock is stopped.
 
 `verify/` is git-ignored on working branches. Results travel on separate `verify/<sha>` branches.
 

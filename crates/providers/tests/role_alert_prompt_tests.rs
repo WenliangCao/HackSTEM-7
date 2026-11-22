@@ -21,6 +21,7 @@ fn alert(role: Role, severity: AlertSeverity) -> ScheduledAlert {
         detail: "Original detail".to_owned(),
         hazards: vec![MetricKind::LightningProbabilityPct, MetricKind::WindGustMs],
         based_on_cache_age_hours: 8.0,
+        based_on_stale_cache: true,
     }
 }
 

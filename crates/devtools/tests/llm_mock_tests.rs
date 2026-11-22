@@ -103,6 +103,11 @@ fn copilot_demo_selects_tools_for_the_standard_safety_questions() {
             "Can Tuesday's blade repair move to Wednesday?",
             "assess_task",
         ),
+        ("Can I start blade repair at 15:00?", "assess_task"),
+        (
+            "Kann ich die Rotorblattreparatur um 15:00 beginnen?",
+            "assess_task",
+        ),
         ("Can one person do two tasks tomorrow?", "plan_week"),
         ("When is the earliest blade repair window?", "find_windows"),
         ("Why not after 15:00?", "hourly_conditions"),
@@ -189,6 +194,120 @@ fn copilot_demo_selects_tools_for_the_standard_safety_questions() {
             "expected tool output carried into final: {final_response}"
         );
     }
+}
+
+#[test]
+fn copilot_demo_reassesses_the_1500_question_and_recommends_only_a_returned_window() {
+    let mut demo = LlmMockConfig::copilot_demo();
+    configure(&mut demo);
+    let server = LlmMockServer::spawn(demo).expect("spawn demo mock");
+    let system = "Today: 2026-12-03\nCurrent site: Hardegsen (hardegsen)\nCurrent task: Blade repair (blade_delamination_repair)\nAnswer in English.";
+    let question =
+        "[USER_QUESTION_DATA]\nCan I start blade repair at 15:00?\n[/USER_QUESTION_DATA]";
+
+    let (status, assessment_request) = request(
+        &server,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"messages":[
+            {"role":"system","content":system},
+            {"role":"user","content":question}
+        ]})),
+    );
+    assert_eq!(status, 200);
+    let assessment_call = &assessment_request["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(assessment_call["function"]["name"], "assess_task");
+    let assessment_args: Value = serde_json::from_str(
+        assessment_call["function"]["arguments"]
+            .as_str()
+            .expect("assessment arguments"),
+    )
+    .expect("assessment JSON");
+    assert_eq!(assessment_args["date"], "2026-12-03");
+    assert_eq!(assessment_args["start"], 15);
+    assert_eq!(assessment_args["end"], 22);
+
+    let assessment_result = json!({
+        "action":"delay",
+        "date":"2026-12-03",
+        "site":"hardegsen",
+        "task":"blade_delamination_repair"
+    });
+    let (status, window_request) = request(
+        &server,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"messages":[
+            {"role":"system","content":system},
+            {"role":"user","content":question},
+            {"role":"tool","content":assessment_result.to_string()}
+        ]})),
+    );
+    assert_eq!(status, 200);
+    let window_call = &window_request["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(window_call["function"]["name"], "find_windows");
+    let window_args: Value = serde_json::from_str(
+        window_call["function"]["arguments"]
+            .as_str()
+            .expect("window arguments"),
+    )
+    .expect("window JSON");
+    assert_eq!(window_args["from_date"], "2026-12-03");
+    assert_eq!(window_args["days"], 2);
+
+    let windows_result = json!({
+        "task":"blade_delamination_repair",
+        "site":"hardegsen",
+        "windows":[{
+            "date":"2026-12-03",
+            "start":"2026-12-03T08:00:00",
+            "end":"2026-12-03T11:00:00",
+            "within_planning_horizon":true
+        }]
+    });
+    let (status, final_response) = request(
+        &server,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"messages":[
+            {"role":"system","content":system},
+            {"role":"user","content":question},
+            {"role":"tool","content":assessment_result.to_string()},
+            {"role":"tool","content":windows_result.to_string()}
+        ]})),
+    );
+    assert_eq!(status, 200);
+    let answer = final_response["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("assistant answer");
+    assert!(answer.contains("The 15:00 period is not cleared."));
+    assert!(answer.contains("RECOMMEND: blade_delamination_repair|hardegsen|2026-12-03|08-11"));
+
+    let outside_horizon = json!({
+        "task":"blade_delamination_repair",
+        "site":"hardegsen",
+        "windows":[{
+            "date":"2026-12-04",
+            "start":"2026-12-04T08:00:00",
+            "end":"2026-12-04T11:00:00",
+            "within_planning_horizon":false
+        }]
+    });
+    let (_, no_recommendation) = request(
+        &server,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({"messages":[
+            {"role":"system","content":system},
+            {"role":"user","content":question},
+            {"role":"tool","content":assessment_result.to_string()},
+            {"role":"tool","content":outside_horizon.to_string()}
+        ]})),
+    );
+    let answer = no_recommendation["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("assistant answer without recommendation");
+    assert!(!answer.contains("RECOMMEND:"));
 }
 
 #[test]

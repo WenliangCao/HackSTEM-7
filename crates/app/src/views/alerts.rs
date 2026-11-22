@@ -9,6 +9,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::decision::{localized, metric_label};
+use super::top_bar::tab_page_content;
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{empty_state, grouped_card, section_title};
 use crate::ui::icons::{Icon, icon_tile, icon_view};
@@ -73,12 +74,10 @@ pub fn alerts_view() -> impl IntoElement {
     scroll()
         .flex_1()
         .test_id("alerts-scroll")
-        .refreshing(store.loading_forecast)
-        .on_refresh(move || store.refresh_forecast())
+        .refreshing(store.pulling_to_refresh)
+        .on_refresh(move || store.pull_to_refresh())
         .child(
-            view()
-                .p_4()
-                .gap_4()
+            tab_page_content(store)
                 .child(offline_ready_banner(store))
                 .child(daily_briefing_card(store))
                 .child(section_title(move || t!("alerts_upcoming_today")).px_1())
