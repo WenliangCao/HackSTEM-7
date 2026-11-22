@@ -25,6 +25,7 @@ fn alert(task: TaskId, severity: AlertSeverity, age: f64) -> ScheduledAlert {
         detail: "Original detail".to_owned(),
         hazards: vec![MetricKind::LightningProbabilityPct, MetricKind::WindGustMs],
         based_on_cache_age_hours: age,
+        based_on_stale_cache: age > 6.0,
     }
 }
 
@@ -252,4 +253,18 @@ fn technician_severity_actions_and_cache_age_are_explicit() {
     assert_eq!(warning.headline, "Abstieg vorbereiten");
     assert!(warning.action_line.contains("Gondel"));
     assert_eq!(info.headline, "Supervisar condiciones");
+}
+
+#[test]
+fn alert_cache_label_follows_the_assessment_stale_flag_not_a_fixed_age() {
+    let mut fresh_at_six = alert(TaskId::CraneOperation, AlertSeverity::Warning, 6.0);
+    fresh_at_six.based_on_stale_cache = false;
+    let copy = format_role_alert_copy(&fresh_at_six, Role::SiteManager, LocaleCode::En, 1);
+    assert!(copy.detail.contains("6.0 h."), "{}", copy.detail);
+    assert!(!copy.detail.contains("stale"), "{}", copy.detail);
+
+    let mut stale_at_four = alert(TaskId::CraneOperation, AlertSeverity::Warning, 4.0);
+    stale_at_four.based_on_stale_cache = true;
+    let copy = format_role_alert_copy(&stale_at_four, Role::SiteManager, LocaleCode::En, 1);
+    assert!(copy.detail.contains("4.0 h (stale)"), "{}", copy.detail);
 }

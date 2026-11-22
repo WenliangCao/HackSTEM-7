@@ -33,6 +33,8 @@ pub struct DailyBriefing {
     pub scheduled_count: usize,
     pub unscheduled_count: usize,
     pub cache_age_hours: f64,
+    #[serde(default)]
+    pub cache_is_stale: bool,
     pub offline_ready: bool,
 }
 
@@ -53,12 +55,12 @@ pub fn build_daily_briefing(
     }
     let trigger_at = date.and_hms_opt(DAILY_BRIEFING_HOUR, 0, 0)?;
     let trigger_epoch_ms = epoch_at_local_time(forecast, date, trigger_at)?;
-    let cache_age_hours = compute_cache_status(
+    let cache = compute_cache_status(
         forecast,
         eval_options.now_epoch_ms,
         eval_options.stale_after_hours,
-    )
-    .age_hours;
+    );
+    let cache_age_hours = cache.age_hours;
 
     let (
         headline,
@@ -150,6 +152,7 @@ pub fn build_daily_briefing(
         scheduled_count,
         unscheduled_count,
         cache_age_hours,
+        cache_is_stale: cache.is_stale,
         offline_ready: true,
     })
 }
@@ -206,6 +209,7 @@ pub fn to_scheduled_alert(briefing: &DailyBriefing, task: TaskId) -> ScheduledAl
         detail: format!("{} {}", briefing.summary, briefing.action_hint),
         hazards: Vec::new(),
         based_on_cache_age_hours: briefing.cache_age_hours,
+        based_on_stale_cache: briefing.cache_is_stale,
     }
 }
 

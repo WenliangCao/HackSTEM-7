@@ -470,9 +470,9 @@ pub fn verdict_card(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_size(px(13.0))
+                                .line_height(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || tone().on_surface)
-                                .truncate(),
+                                .text_color(move || tone().on_surface),
                         )
                         .child(when(
                             move || recommended().is_some(),

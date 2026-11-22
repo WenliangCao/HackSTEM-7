@@ -646,6 +646,7 @@ fn same_timestamp_alerts_merge_keeping_most_severe_headline_and_all_causes() {
         detail: "Wind reaches 9.4 m/s.".into(),
         hazards: vec![MetricKind::WindSpeedMs],
         based_on_cache_age_hours: 0.0,
+        based_on_stale_cache: false,
     };
     let gusts = hackstem_core::ScheduledAlert {
         id: "gusts".into(),
@@ -660,6 +661,7 @@ fn same_timestamp_alerts_merge_keeping_most_severe_headline_and_all_causes() {
         detail: "Gusts reach 14.8 m/s at 14:00.".into(),
         hazards: vec![MetricKind::WindGustMs],
         based_on_cache_age_hours: 0.0,
+        based_on_stale_cache: false,
     };
     let lightning = hackstem_core::ScheduledAlert {
         id: "lightning".into(),
@@ -674,6 +676,7 @@ fn same_timestamp_alerts_merge_keeping_most_severe_headline_and_all_causes() {
         detail: "Thunderstorm likely from 14:00.".into(),
         hazards: vec![MetricKind::LightningProbabilityPct],
         based_on_cache_age_hours: 0.0,
+        based_on_stale_cache: false,
     };
 
     let merged = merge_alerts_by_timestamp(vec![warning, gusts, lightning]);

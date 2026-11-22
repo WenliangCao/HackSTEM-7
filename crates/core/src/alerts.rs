@@ -9,7 +9,6 @@ use crate::model::{
 };
 
 const HOUR_MS: i64 = 3_600_000;
-const STALE_CACHE_AFTER_HOURS: f64 = 6.0;
 
 /// Localized, deterministic copy for one role-aware scheduled alert.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +30,11 @@ pub fn format_role_alert_copy(
     let task = localized_task_label(&alert.task, locale);
     let hazards = localized_hazards(&alert.hazards, locale);
     let trigger_time = alert.trigger_at.format("%H:%M").to_string();
-    let cache_age = format_cache_age(alert.based_on_cache_age_hours, locale);
+    let cache_age = format_cache_age(
+        alert.based_on_cache_age_hours,
+        alert.based_on_stale_cache,
+        locale,
+    );
 
     let (headline, action_line) = match (role, alert.severity, locale) {
         (Role::SiteTechnician, AlertSeverity::Critical, LocaleCode::En) => (
@@ -261,9 +264,9 @@ fn localized_hazard_name(hazard: MetricKind, locale: LocaleCode) -> &'static str
     }
 }
 
-fn format_cache_age(age_hours: f64, locale: LocaleCode) -> String {
+fn format_cache_age(age_hours: f64, is_stale: bool, locale: LocaleCode) -> String {
     let age = format!("{age_hours:.1}");
-    if age_hours >= STALE_CACHE_AFTER_HOURS {
+    if is_stale {
         match locale {
             LocaleCode::En => format!("Forecast cache age: {age} h (stale)."),
             LocaleCode::De => format!("Alter des Prognose-Caches: {age} Std. (veraltet)."),
@@ -317,6 +320,7 @@ pub fn generate_alert_timeline(report: &AssessmentReport) -> Vec<ScheduledAlert>
             ),
             hazards: report.primary_hazards.clone(),
             based_on_cache_age_hours: report.cache_age_hours,
+            based_on_stale_cache: report.is_stale,
         });
     }
     let mut was_unsuitable = false;
@@ -363,6 +367,7 @@ pub fn generate_alert_timeline(report: &AssessmentReport) -> Vec<ScheduledAlert>
                 ),
                 hazards,
                 based_on_cache_age_hours: report.cache_age_hours,
+            based_on_stale_cache: report.is_stale,
             });
         }
         was_unsuitable = !hour.suitable;

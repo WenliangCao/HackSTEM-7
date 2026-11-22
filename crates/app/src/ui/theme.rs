@@ -183,6 +183,9 @@ mod tests {
                 ("GO hero", "safety-go", "hero-foreground"),
                 ("WAIT hero", "safety-caution", "hero-foreground"),
                 ("NO-GO hero", "safety-nogo", "hero-foreground"),
+                ("GO card status", "safety-go-bg", "safety-go-fg"),
+                ("WAIT card status", "safety-caution-bg", "safety-caution-fg"),
+                ("NO-GO card status", "safety-nogo-bg", "safety-nogo-fg"),
                 (
                     "Primary button",
                     "button-primary",

@@ -1161,8 +1161,9 @@ impl AppStore {
             }
         };
         store.ai_test_status.set("Testing connection...".into());
+        let timeout_secs = cfg.timeout_secs.max(1);
         store.spawn_kept(async move {
-            match net::execute_http(req).await {
+            match net::execute_http_with_timeout(req, timeout_secs).await {
                 Ok(resp) => match proto.parse_response(&resp) {
                     Ok(text) => store
                         .ai_test_status

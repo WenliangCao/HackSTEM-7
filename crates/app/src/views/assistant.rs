@@ -692,6 +692,37 @@ mod tests {
                 .test_id("push-assistant-no-go-neutral-fixture")
                 .min_h(px(44.0)),
             )
+            .child(
+                app_button(
+                    "Add long cautious verdict fixture",
+                    ButtonVariant::Secondary,
+                    move || {
+                        let mut card = fixture_card(
+                            Some(Action::Go),
+                            "Adelante con precaución",
+                            "jue 2026-12-03",
+                            "08:00–14:00",
+                            true,
+                        );
+                        card.caution = true;
+                        store.push_chat_with_verdict_lines(
+                            false,
+                            "Adelante con precaución · Reparación de pala · jue 2026-12-03 08:00–14:00".to_owned(),
+                            "offline".into(),
+                            Some(Action::Go),
+                            ChatMessageDetails {
+                                verdict_lines: vec![
+                                    "Adelante con precaución · Reparación de pala · jue 2026-12-03 08:00–14:00".into(),
+                                ],
+                                verdict_cards: vec![card],
+                                ..ChatMessageDetails::default()
+                            },
+                        );
+                    },
+                )
+                .test_id("push-assistant-long-status-fixture")
+                .min_h(px(44.0)),
+            )
             .child(assistant_view())
     }
 
@@ -942,6 +973,38 @@ mod tests {
         assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
         assert!(app.screen().matches("id:assistant-verdict-line-1-1")?);
         assert!(app.screen().matches("id:assistant-msg-text-1")?);
+        Ok(())
+    }
+
+    #[test]
+    fn long_cautious_verdict_wraps_beside_the_recommended_badge() -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(390.0), px(1400.0));
+        config.environment.os = Os::Ios;
+        config.environment.reduce_motion = true;
+        config.environment.font_scale = 1.3;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-long-status-fixture")?;
+        app.wait_for("text:Adelante con precaución")?;
+        let nodes = app.screen().layout_nodes();
+        let status = nodes
+            .iter()
+            .find(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|text| &*text.text.text == "Adelante con precaución")
+            })
+            .expect("status text node");
+        // A truncated status stays one line tall; the whole caution must wrap instead.
+        assert!(
+            status.bounds.size.height > px(30.0),
+            "status was clipped to one line: {:?}",
+            status.bounds
+        );
         Ok(())
     }
 
