@@ -1,14 +1,14 @@
 use std::collections::BTreeSet;
 
-use hackstem_core::{LocaleCode, TaskId};
+use hackstem_core::{Action, LocaleCode, TaskId};
 use hackstem_providers::AiProtocolKind;
 use nsh_core::prelude::*;
 
 use crate::state::{ChatMessage, ai_protocol_display_name, app_store};
 use crate::ui::controls::{
     assistant_context_caption, assistant_empty_state, assistant_fallback_notice, assistant_loading,
-    assistant_reply_header, assistant_title, chat_markdown, composer_bar, composer_input,
-    composer_send_button, prompt_button, prompt_chip_button, tool_disclosure_card,
+    assistant_reply_header, assistant_title, assistant_verdict_row, chat_markdown, composer_bar,
+    composer_input, composer_send_button, prompt_button, prompt_chip_button, tool_disclosure_card,
     user_message_bubble,
 };
 use crate::ui::icons::Icon;
@@ -244,8 +244,17 @@ fn message_bubble(
 }
 
 fn answer_bubble(message: Memo<Option<ChatMessage>>, message_id: u64) -> View {
-    let verdict =
-        move || message.with(|message| message.as_ref().and_then(|message| message.verdict));
+    let verdict = move || {
+        message.with(|message| {
+            message.as_ref().and_then(|message| {
+                message
+                    .verdict_lines
+                    .is_empty()
+                    .then_some(message.verdict)
+                    .flatten()
+            })
+        })
+    };
     let tone = move || verdict().map_or_else(neutral_tone, action_tone);
     view()
         .test_id(&format!("assistant-message-bubble-{message_id}"))
@@ -264,10 +273,132 @@ fn answer_bubble(message: Memo<Option<ChatMessage>>, message_id: u64) -> View {
             verdict,
             tone,
         ))
-        .child(chat_markdown(
-            format!("assistant-msg-text-{message_id}"),
-            move || message.with(|message| message.as_ref().map(|message| message.text.clone())),
+        .child(when(
+            move || {
+                message.with(|message| {
+                    message
+                        .as_ref()
+                        .is_some_and(|message| !message.verdict_lines.is_empty())
+                })
+            },
+            move || {
+                view()
+                    .test_id(&format!("assistant-verdict-lines-{message_id}"))
+                    .w_full()
+                    .gap_2()
+                    .child(each(
+                        move || {
+                            message.with(|message| {
+                                message
+                                    .as_ref()
+                                    .map(|message| message.verdict_lines.clone())
+                                    .unwrap_or_default()
+                            })
+                        },
+                        |line| line.clone(),
+                        move |line, index| {
+                            let action = move || line.with(|line| parse_verdict_line(line).0);
+                            let detail = move || {
+                                line.with(|line| SharedString::from(parse_verdict_line(line).1))
+                            };
+                            let recommended = move || line.with(|line| parse_verdict_line(line).2);
+                            let status = move || -> SharedString {
+                                match action() {
+                                    Some(Action::Go) => t!("action_go"),
+                                    Some(Action::Delay) => t!("action_delay"),
+                                    Some(Action::NoGo) => t!("action_nogo"),
+                                    None => t!("assistant_verdict_info"),
+                                }
+                                .into()
+                            };
+                            let tone = move || action().map_or_else(neutral_tone, action_tone);
+                            assistant_verdict_row(status, detail, tone, recommended, move || {
+                                SharedString::from(t!("assistant_recommended"))
+                            })
+                            .test_id(&format!(
+                                "assistant-verdict-line-{message_id}-{}",
+                                index.get_untracked()
+                            ))
+                        },
+                    ))
+            },
         ))
+        .child(when(
+            move || {
+                message.with(|message| {
+                    message.as_ref().is_some_and(|message| {
+                        !visible_markdown(&message.text, &message.verdict_lines)
+                            .trim()
+                            .is_empty()
+                    })
+                })
+            },
+            move || {
+                chat_markdown(format!("assistant-msg-text-{message_id}"), move || {
+                    message.with(|message| {
+                        message.as_ref().map(|message| {
+                            SharedString::from(visible_markdown(
+                                &message.text,
+                                &message.verdict_lines,
+                            ))
+                        })
+                    })
+                })
+            },
+        ))
+}
+
+fn parse_verdict_line(line: &str) -> (Option<Action>, String, bool) {
+    let lower = line.to_lowercase();
+    let (line_without_suffix, recommended) = [" (recommended)", " (empfohlen)", " (recomendado)"]
+        .into_iter()
+        .find_map(|suffix| {
+            lower
+                .ends_with(suffix)
+                .then(|| (line[..line.len() - suffix.len()].to_owned(), true))
+        })
+        .unwrap_or_else(|| (line.to_owned(), false));
+    let Some((label, detail)) = line_without_suffix.split_once(" · ") else {
+        return (None, line_without_suffix, recommended);
+    };
+    let action = match label.to_lowercase().as_str() {
+        "go"
+        | "go with caution"
+        | "freigabe"
+        | "freigabe mit vorsicht"
+        | "adelante"
+        | "adelante con precaución" => Some(Action::Go),
+        "wait" | "warten" | "esperar" => Some(Action::Delay),
+        "no-go" | "stopp" | "detener" => Some(Action::NoGo),
+        _ => return (None, line_without_suffix, recommended),
+    };
+    (action, detail.to_owned(), recommended)
+}
+
+fn visible_markdown(text: &str, verdict_lines: &[String]) -> String {
+    let mut remaining = text;
+    let mut removed = false;
+    loop {
+        let candidate = if removed {
+            remaining.trim_start_matches(['\r', '\n'])
+        } else {
+            remaining
+        };
+        let (first_line, rest) = candidate.split_once('\n').unwrap_or((candidate, ""));
+        if verdict_lines
+            .iter()
+            .any(|verdict| verdict == first_line.trim_end_matches('\r'))
+        {
+            remaining = rest;
+            removed = true;
+            continue;
+        }
+        return if removed {
+            candidate.trim_start_matches(['\r', '\n']).to_owned()
+        } else {
+            text.to_owned()
+        };
+    }
 }
 
 fn assistant_answer_column(
@@ -300,9 +431,19 @@ fn assistant_answer_column(
                     move |card, _| {
                         let succeeded = move || card.with(|card| card.ok);
                         let card_id = card.with(|card| card.id.to_string());
+                        let title = move || {
+                            let id = card.with(|card| card.id.to_string());
+                            if id == "preload-today" || id.starts_with("preload-today-") {
+                                t!("assistant_preloaded_assessment").into()
+                            } else if id.starts_with("verify-") {
+                                t!("assistant_recommended_verification").into()
+                            } else {
+                                card.with(|card| card.title.clone())
+                            }
+                        };
                         tool_disclosure_card(
                             (message_id, card_id),
-                            move || card.with(|card| card.title.clone()),
+                            title,
                             move || t!("assistant_checked_tools").into(),
                             move || card.with(|card| card.summary.clone()),
                             move || {
@@ -366,7 +507,7 @@ mod tests {
 
     use super::*;
     use crate::App;
-    use crate::state::{AppStore, ToolCardEntry, embedded_translations};
+    use crate::state::{AppStore, ChatMessageDetails, ToolCardEntry, embedded_translations};
     use crate::ui::controls::{ButtonVariant, app_button};
     use crate::ui::theme::embedded_theme_tokens;
 
@@ -457,6 +598,89 @@ mod tests {
                     },
                 )
                 .test_id("push-assistant-duplicate-card-fixture")
+                .min_h(px(44.0)),
+            )
+            .child(
+                app_button(
+                    "Add structured verdict fixture",
+                    ButtonVariant::Secondary,
+                    move || {
+                        store.push_chat_with_verdict_lines(
+                            false,
+                            "Wait · Blade repair · Thu 2026-12-03 15:00–22:00\n\nGo · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)\n\nModel body.".to_owned(),
+                            "test-model".into(),
+                            Some(Action::Delay),
+                            ChatMessageDetails {
+                                verdict_lines: vec![
+                                    "Wait · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
+                                    "Go · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)".into(),
+                                ],
+                                tool_cards: vec![
+                                    ToolCardEntry {
+                                    id: "preload-today-0".into(),
+                                    title: "Original preload title".into(),
+                                    summary: "Preloaded assessment detail.".into(),
+                                    ok: true,
+                                    },
+                                    ToolCardEntry {
+                                    id: "verify-0-2".into(),
+                                    title: "Original verification title".into(),
+                                    summary: "Reassessed recommendation detail.".into(),
+                                    ok: true,
+                                    },
+                                ],
+                                fallback_notice: None,
+                            },
+                        );
+                    },
+                )
+                .test_id("push-assistant-structured-fixture")
+                .min_h(px(44.0)),
+            )
+            .child(
+                app_button(
+                    "Add verdict-only fixture",
+                    ButtonVariant::Secondary,
+                    move || {
+                        store.push_chat_with_verdict_lines(
+                            false,
+                            "Wait · Blade repair · Thu 2026-12-03 15:00–22:00".to_owned(),
+                            "offline".into(),
+                            Some(Action::Delay),
+                            ChatMessageDetails {
+                                verdict_lines: vec![
+                                    "Wait · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
+                                ],
+                                ..ChatMessageDetails::default()
+                            },
+                        );
+                    },
+                )
+                .test_id("push-assistant-verdict-only-fixture")
+                .min_h(px(44.0)),
+            )
+            .child(
+                app_button(
+                    "Add no-go and neutral verdict fixture",
+                    ButtonVariant::Secondary,
+                    move || {
+                        let close_match = "No-go · Blade repair · Thu 2026-12-03 15:00–22:00 because the crew window changed.";
+                        store.push_chat_with_verdict_lines(
+                            false,
+                            close_match.to_owned(),
+                            "offline".into(),
+                            Some(Action::NoGo),
+                            ChatMessageDetails {
+                                verdict_lines: vec![
+                                    "No-go · Blade repair · Thu 2026-12-03 15:00–22:00".into(),
+                                    "No forecast is available for the requested period".into(),
+                                ],
+                                ..ChatMessageDetails::default()
+                            },
+                        );
+                    },
+                )
+                .test_id("push-assistant-no-go-neutral-fixture")
                 .min_h(px(44.0)),
             )
             .child(assistant_view())
@@ -606,6 +830,107 @@ mod tests {
                 .count("id:tool-card-summary-offline_assess_task_1-0")?,
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_verdict_rows_deduplicate_markdown_and_localize_tool_titles() -> Result<(), String>
+    {
+        for (locale, wait_label, go_label, recommended, preload, verify) in [
+            (
+                "en",
+                "WAIT",
+                "GO",
+                "Recommended",
+                "Preloaded today's assessment",
+                "Recommended window verification",
+            ),
+            (
+                "de",
+                "WARTEN",
+                "FREIGABE",
+                "Empfohlen",
+                "Heutige Vorausbewertung",
+                "Prüfung des empfohlenen Fensters",
+            ),
+            (
+                "es",
+                "ESPERAR",
+                "ADELANTE",
+                "Recomendado",
+                "Evaluación precargada de hoy",
+                "Verificación de ventana recomendada",
+            ),
+        ] {
+            let root = Root::of::<AssistantCardsHarness>()
+                .tokens(embedded_theme_tokens())
+                .translations(embedded_translations());
+            let mut config = EngineConfig::new(root);
+            config.viewport = Size::new(px(402.0), px(874.0));
+            config.environment.os = Os::MacOs;
+            config.environment.reduce_motion = true;
+            config.storage = Some(MemoryStorage::new([(
+                "hackstem.language_pref".to_owned() + ".v1",
+                locale.to_owned(),
+            )]));
+            let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+            app.first_render()?;
+            app.press("id:push-assistant-structured-fixture")?;
+            app.wait_for(wait_label)?;
+            app.wait_for(go_label)?;
+            app.wait_for(recommended)?;
+            app.wait_for("text:Model body.")?;
+            app.wait_for(preload)?;
+            app.wait_for(verify)?;
+            assert_eq!(app.screen().count("text:Model body.")?, 1);
+            assert!(!app.shows("Wait · Blade repair · Thu 2026-12-03 15:00–22:00"));
+            assert!(!app.shows("Go · Blade repair · Fri 2026-12-04 06:00–14:00 (recommended)"));
+            assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
+            assert!(app.screen().matches("id:assistant-verdict-line-1-1")?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_verdict_only_reply_does_not_mount_empty_markdown() -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(402.0), px(874.0));
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-verdict-only-fixture")?;
+        app.wait_for("text:WAIT")?;
+        assert!(!app.shows("id:assistant-msg-text-1"));
+        assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_renders_no_go_neutral_verdict_and_preserves_similar_body_text()
+    -> Result<(), String> {
+        let root = Root::of::<AssistantCardsHarness>()
+            .tokens(embedded_theme_tokens())
+            .translations(embedded_translations());
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(px(402.0), px(874.0));
+        config.environment.os = Os::MacOs;
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.first_render()?;
+        app.press("id:push-assistant-no-go-neutral-fixture")?;
+
+        app.wait_for("text:NO-GO")?;
+        app.wait_for("text:INFO")?;
+        app.wait_for(
+            "text:No-go · Blade repair · Thu 2026-12-03 15:00–22:00 because the crew window changed.",
+        )?;
+        assert!(app.screen().matches("id:assistant-verdict-line-1-0")?);
+        assert!(app.screen().matches("id:assistant-verdict-line-1-1")?);
+        assert!(app.screen().matches("id:assistant-msg-text-1")?);
         Ok(())
     }
 

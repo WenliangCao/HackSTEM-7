@@ -10,7 +10,7 @@ use nsh_core::{element::Spring, prelude::*};
 use crate::ui::icons::{Icon, dynamic_icon_tile, icon_view};
 use crate::ui::motion::{FAST_MS, INSTANT_MS, PRESS_SCALE};
 use crate::ui::theme::{
-    SemanticTone, grabber_color, primary_button_bg, primary_button_fg, switch_thumb,
+    SemanticTone, brand_tone, grabber_color, primary_button_bg, primary_button_fg, switch_thumb,
     switch_track_off, text_subtle,
 };
 
@@ -346,9 +346,59 @@ pub fn collapsible_section(
     trigger: impl IntoElement,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    collapsible_region(move || expanded.get(), trigger, content)
+}
+
+pub fn hour_disclosure_section(
+    expanded: impl Fn() -> bool + Copy + 'static,
+    highlighted: impl Fn() -> bool + Copy + 'static,
+    test_id: &str,
+    accessibility_label: impl Fn() -> Option<SharedString> + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    trigger_content: impl IntoElement,
+    reveal_content: impl IntoElement,
+) -> impl IntoElement {
+    let trigger = view()
+        .test_id(test_id)
+        .role(AccessibilityRole::Button)
+        .optional_label(accessibility_label)
+        .accessibility_state(move || AccessibilityState {
+            selected: expanded(),
+            expanded: Some(expanded()),
+            ..AccessibilityState::default()
+        })
+        .on_press(on_press)
+        .min_h(px(56.0))
+        .px_4()
+        .py(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap(px(14.0))
+        .bg(move || {
+            if highlighted() {
+                theme().accent
+            } else {
+                theme().card
+            }
+        })
+        .transition_colors()
+        .duration(move || if reduce_motion() { 0.0 } else { FAST_MS })
+        .hover(|style| style.bg(move || theme().accent))
+        .active(|style| style.bg(move || theme().secondary))
+        .focus_visible(|style| style.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(trigger_content);
+
+    collapsible_region(expanded, trigger, reveal_content)
+}
+
+pub fn collapsible_region(
+    expanded: impl Fn() -> bool + Copy + 'static,
+    trigger: impl IntoElement,
+    content: impl IntoElement,
+) -> impl IntoElement {
     // The closed reveal region stays in the tree at height zero, so this root must not add a gap.
     collapsible()
-        .open(move || expanded.get())
+        .open(expanded)
         .reveal(true)
         .reveal_spring(Some(Spring::new(FAST_MS)))
         .content(content)
@@ -384,6 +434,36 @@ pub fn status_badge_with_icon(
             tone().on_surface
         }))
         .child(badge_label(label, tone))
+}
+
+pub fn assistant_verdict_row(
+    status_label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    tone: impl Fn() -> SemanticTone + Copy + 'static,
+    recommended: impl Fn() -> bool + Copy + 'static,
+    recommended_label: impl Fn() -> SharedString + Copy + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(status_badge(status_label, tone))
+        .child(
+            text(detail)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_sm()
+                .line_height(px(20.0))
+                .text_color(move || theme().foreground),
+        )
+        .child(when(recommended, move || {
+            status_badge_with_icon(
+                recommended_label(),
+                || crate::ui::icons::Icon::Check,
+                brand_tone,
+            )
+        }))
 }
 
 fn badge_root(tone: impl Fn() -> SemanticTone + Copy + 'static) -> View {

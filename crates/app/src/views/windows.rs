@@ -12,8 +12,8 @@ use nsh_core::prelude::*;
 
 use crate::state::{AppStore, app_store};
 use crate::ui::controls::{
-    empty_state, grouped_card, list_divider, section_title, segmented_container, segmented_option,
-    single_choice_chip, single_choice_group, status_badge,
+    empty_state, grouped_card, hour_disclosure_section, list_divider, section_title,
+    segmented_container, segmented_option, single_choice_chip, single_choice_group, status_badge,
 };
 use crate::ui::icons::{Icon, dynamic_icon_tile, dynamic_icon_view, icon_view};
 use crate::ui::motion::{FAST_MS, enter_fade_up};
@@ -260,43 +260,32 @@ fn hour_row(
     index: ReadSignal<usize>,
 ) -> impl IntoElement {
     let time = hour.with_untracked(|hour| hour.evaluation.local_time);
+    let trigger_id = format!("hour-{}", time.format("%H"));
     let selected = move || store.selected_hour_index.get() == Some(index.get());
     let status = move || hour.with(|hour| hour_status(&hour.evaluation));
 
     view()
         .child(when(move || index.get() > 0, list_divider))
-        .child(
-            outlook_button()
-                .test_id(&format!("hour-{}", time.format("%H")))
-                .selected(selected)
-                .min_h(px(56.0))
-                .px_4()
-                .py(px(8.0))
-                .flex_row()
-                .items_center()
-                .gap(px(14.0))
-                .bg(move || {
-                    if hour.with(|hour| hour.is_now) || selected() {
-                        theme().accent
-                    } else {
-                        theme().card
-                    }
-                })
-                .accessibility_label(move || {
-                    let time = if hour.with(|hour| hour.is_now) {
-                        format!("{} · {}", t!("windows_now"), time.format("%H:%M"))
-                    } else {
-                        time.format("%H:%M").to_string()
-                    };
-                    let summary = hour.with(|hour| hour_summary(hour, store.locale.get()));
-                    Some(format!("{time} · {} · {summary}", status_label(status())).into())
-                })
-                .on_press(move || {
-                    let index = index.get_untracked();
-                    store
-                        .selected_hour_index
-                        .update(|selected| *selected = (*selected != Some(index)).then_some(index));
-                })
+        .child(hour_disclosure_section(
+            selected,
+            move || hour.with(|hour| hour.is_now) || selected(),
+            &trigger_id,
+            move || {
+                let time = if hour.with(|hour| hour.is_now) {
+                    format!("{} · {}", t!("windows_now"), time.format("%H:%M"))
+                } else {
+                    time.format("%H:%M").to_string()
+                };
+                let summary = hour.with(|hour| hour_summary(hour, store.locale.get()));
+                Some(format!("{time} · {} · {summary}", status_label(status())).into())
+            },
+            move || {
+                let index = index.get_untracked();
+                store
+                    .selected_hour_index
+                    .update(|selected| *selected = (*selected != Some(index)).then_some(index));
+            },
+            view()
                 .child(
                     text(move || {
                         if hour.with(|hour| hour.is_now) {
@@ -352,8 +341,8 @@ fn hour_row(
                     16.0,
                     text_subtle,
                 )),
-        )
-        .child(when(selected, move || hour_details(store, hour)))
+            hour_details(store, hour),
+        ))
 }
 
 fn hour_details(store: AppStore, hour: ReadSignal<ForecastHour>) -> impl IntoElement {
@@ -1257,6 +1246,10 @@ mod tests {
         assert!(app.screen().matches("id:hour-08 >> text:Now")?);
         app.press("id:hour-14")?;
         assert!(app.screen().selected("id:hour-14")?);
+        assert_eq!(
+            app.screen().accessibility_state("id:hour-14")?.expanded,
+            Some(true)
+        );
         assert!(
             app.screen()
                 .matches("id:hour-hazard-inspector >> text:Lightning 18 %")?
@@ -1267,6 +1260,10 @@ mod tests {
         );
         app.press("id:hour-14")?;
         assert!(!app.screen().matches("id:hour-hazard-inspector")?);
+        assert_eq!(
+            app.screen().accessibility_state("id:hour-14")?.expanded,
+            Some(false)
+        );
 
         app.press("id:windows-seg-7d")?;
         assert!(app.screen().selected("id:windows-seg-7d")?);

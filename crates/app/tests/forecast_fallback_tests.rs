@@ -824,13 +824,14 @@ fn direct_open_meteo_failure_keeps_cache() -> Result<(), String> {
 fn fixture_cache_and_primary_source_labels_switch_in_three_languages() -> Result<(), String> {
     let network = network(mwe_success(), open_meteo_success());
     let mut app = start::<ForecastHarness>(storage("fixture"), network.clone())?;
-    for (locale, fixture) in [
-        ("EN", "Demo forecast"),
-        ("DE", "Demo-Vorhersage"),
-        ("ES", "Pronóstico de demostración"),
+    for (locale, fixture, data_time) in [
+        ("EN", "Demo forecast", "Data from 08:00"),
+        ("DE", "Demo-Vorhersage", "Daten von 08:00"),
+        ("ES", "Pronóstico de demostración", "Datos de las 08:00"),
     ] {
         app.press(locale)?;
         app.wait_for(&format!("id:top-bar >> text:{fixture}"))?;
+        app.wait_for(&format!("id:top-bar >> text:{data_time}"))?;
     }
     app.press("Use MWE")?;
     app.wait_for("id:top-bar >> text:MyWeather&Energy")?;

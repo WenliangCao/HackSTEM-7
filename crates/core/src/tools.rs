@@ -319,6 +319,14 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         value["within_planning_horizon"] = json!(end_epoch_ms < horizon_end_epoch_ms);
         value
     };
+    let window_title = |locale| {
+        let (task_name, _) = task_and_day(task, from_date, locale);
+        match locale {
+            LocaleCode::En => format!("Found {} windows for {task_name}", windows.len()),
+            LocaleCode::De => format!("{} Zeitfenster für {task_name} gefunden", windows.len()),
+            LocaleCode::Es => format!("Se encontraron {} ventanas para {task_name}", windows.len()),
+        }
+    };
     let data = json!({
         "task": task.id.slug(), "site": site_id, "from_date": from_date, "days": days,
         "planning_horizon_hours": ctx.role.planning_horizon_hours(),
@@ -334,13 +342,9 @@ fn find_windows_tool(args: &Value, ctx: &ToolContext<'_>) -> Result<ToolExecutio
         "find_windows",
         LocalizedText {
             titles: [
-                format!("Found {} windows for {}", windows.len(), task.name),
-                format!("{} Zeitfenster für {} gefunden", windows.len(), task.name),
-                format!(
-                    "Se encontraron {} ventanas para {}",
-                    windows.len(),
-                    task.name
-                ),
+                window_title(LocaleCode::En),
+                window_title(LocaleCode::De),
+                window_title(LocaleCode::Es),
             ],
             summaries: if forecast_hours_in_range == 0 {
                 let ends = forecast_ends

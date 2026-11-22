@@ -180,6 +180,8 @@ pub struct CopilotReply {
     pub text: String,
     pub source_label: String,
     pub verdict: Option<Action>,
+    #[serde(default)]
+    pub verdict_lines: Vec<String>,
     pub tool_calls: Vec<CopilotToolRecord>,
     pub fell_back_offline: bool,
     pub fallback_reason: Option<String>,
@@ -952,6 +954,7 @@ impl CopilotTurnDriver {
             text,
             source_label: self.model_label.clone(),
             verdict,
+            verdict_lines: lines,
             tool_calls,
             fell_back_offline: false,
             fallback_reason: None,
@@ -975,6 +978,19 @@ fn mark_offline(mut reply: CopilotReply, reason: &str) -> CopilotReply {
     reply
 }
 
+fn verdict_lines_from_records(records: &[CopilotToolRecord]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for record in records
+        .iter()
+        .filter(|record| record.ok && record.tool_name == "assess_task")
+    {
+        if !lines.contains(&record.summary) {
+            lines.push(record.summary.clone());
+        }
+    }
+    lines
+}
+
 pub fn format_offline_reply_from_tools(
     locale: LocaleCode,
     records: &[CopilotToolRecord],
@@ -987,6 +1003,7 @@ pub fn format_offline_reply_from_tools(
     }
     .to_owned();
     let verdict = records.iter().rev().find_map(|record| record.verdict);
+    let verdict_lines = verdict_lines_from_records(records);
     let text = if records.is_empty() {
         match locale { LocaleCode::En => "I couldn't verify this request from deterministic tool results.", LocaleCode::De => "Ich konnte die Anfrage nicht anhand deterministischer Werkzeugergebnisse verifizieren.", LocaleCode::Es => "No pude verificar esta solicitud con resultados deterministas de herramientas." }.to_owned()
     } else {
@@ -1000,6 +1017,7 @@ pub fn format_offline_reply_from_tools(
         text,
         source_label,
         verdict,
+        verdict_lines,
         tool_calls: records.to_vec(),
         fell_back_offline: true,
         fallback_reason,
@@ -1111,6 +1129,7 @@ pub fn offline_copilot_answer(
             text,
             source_label,
             verdict: None,
+            verdict_lines: verdict_lines_from_records(&records),
             tool_calls: records,
             fell_back_offline: true,
             fallback_reason,
@@ -1146,6 +1165,7 @@ pub fn offline_copilot_answer(
             text: parts.join("\n"),
             source_label,
             verdict: records.iter().rev().find_map(|r| r.verdict),
+            verdict_lines: verdict_lines_from_records(&records),
             tool_calls: records,
             fell_back_offline: true,
             fallback_reason,
@@ -1163,6 +1183,7 @@ pub fn offline_copilot_answer(
             text: rec.summary,
             source_label,
             verdict: rec.verdict,
+            verdict_lines: verdict_lines_from_records(&records),
             tool_calls: records,
             fell_back_offline: true,
             fallback_reason,
@@ -1187,6 +1208,7 @@ pub fn offline_copilot_answer(
             text: rec.summary,
             source_label,
             verdict: rec.verdict,
+            verdict_lines: verdict_lines_from_records(&records),
             tool_calls: records,
             fell_back_offline: true,
             fallback_reason,
@@ -1211,6 +1233,7 @@ pub fn offline_copilot_answer(
                 text: win_rec.summary,
                 source_label,
                 verdict: win_rec.verdict,
+                verdict_lines: verdict_lines_from_records(&records),
                 tool_calls: records,
                 fell_back_offline: true,
                 fallback_reason,
@@ -1230,6 +1253,7 @@ pub fn offline_copilot_answer(
             text: plan_rec.summary,
             source_label,
             verdict: plan_rec.verdict,
+            verdict_lines: verdict_lines_from_records(&records),
             tool_calls: records,
             fell_back_offline: true,
             fallback_reason,
@@ -1339,6 +1363,7 @@ pub fn offline_copilot_answer(
                 text,
                 source_label,
                 verdict: Some(result.primary_report.action),
+                verdict_lines: verdict_lines_from_records(&records),
                 tool_calls: records,
                 fell_back_offline: true,
                 fallback_reason,
@@ -1361,6 +1386,7 @@ pub fn offline_copilot_answer(
         text: fallback_rec.summary,
         source_label,
         verdict: fallback_rec.verdict,
+        verdict_lines: verdict_lines_from_records(&records),
         tool_calls: records,
         fell_back_offline: true,
         fallback_reason,

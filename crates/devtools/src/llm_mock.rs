@@ -1,6 +1,8 @@
 //! Local HTTP mock for exercising supported LLM request and response protocols.
 
-use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use chrono::{
+    Datelike, Duration as ChronoDuration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -417,6 +419,18 @@ fn response_body(
 fn demo_turn(request: &Value) -> MockModelTurn {
     let (system_text, latest_user, latest_tool_results) = extract_turn_context(request);
     let locale = detect_locale(&system_text, &latest_user);
+    let today = extract_today(&system_text)
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
+    let site =
+        extract_paren_id(&system_text, "Current site:").unwrap_or_else(|| "hardegsen".into());
+    let default_task = extract_paren_id(&system_text, "Current task:")
+        .unwrap_or_else(|| "blade_delamination_repair".into());
+    if is_blade_repair_1500_question(&latest_user)
+        && let Some(turn) =
+            recommendation_followup(&latest_tool_results, locale, &site, &default_task, today)
+    {
+        return turn;
+    }
     if !latest_tool_results.is_empty() {
         return MockModelTurn::Text(summarize_tool_results(
             &latest_tool_results,
@@ -424,13 +438,7 @@ fn demo_turn(request: &Value) -> MockModelTurn {
             locale,
         ));
     }
-    let today = extract_today(&system_text)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 12, 3).expect("valid date"));
     let tomorrow = today + ChronoDuration::days(1);
-    let site =
-        extract_paren_id(&system_text, "Current site:").unwrap_or_else(|| "hardegsen".into());
-    let default_task = extract_paren_id(&system_text, "Current task:")
-        .unwrap_or_else(|| "blade_delamination_repair".into());
     let question = if latest_user.is_empty() {
         request.to_string().to_ascii_lowercase()
     } else {
@@ -471,6 +479,11 @@ fn demo_turn(request: &Value) -> MockModelTurn {
                 json!({"site": site, "date": today.to_string(), "metrics":["lightning_probability_pct"]}),
             ),
         ]
+    } else if is_blade_repair_1500_question(&question) {
+        vec![tool_call(
+            "assess_task",
+            json!({"task": default_task, "site": site, "date": today.to_string(), "start": 15, "end": 22}),
+        )]
     } else if has_any(
         &question,
         &[
@@ -624,6 +637,115 @@ fn demo_turn(request: &Value) -> MockModelTurn {
     MockModelTurn::tool_calls(calls)
 }
 
+fn is_blade_repair_1500_question(question: &str) -> bool {
+    let question = question.to_lowercase();
+    has_any(
+        &question,
+        &["15:00", "15.00", "15 uhr", "15 h", "las 15", "a las 15"],
+    ) && has_any(
+        &question,
+        &[
+            "blade repair",
+            "blade-repair",
+            "blattreparatur",
+            "rotorblattreparatur",
+            "reparación de pala",
+            "reparacion de pala",
+        ],
+    )
+}
+
+fn recommendation_followup(
+    tool_results: &[String],
+    locale: &str,
+    default_site: &str,
+    default_task: &str,
+    today: NaiveDate,
+) -> Option<MockModelTurn> {
+    let parsed: Vec<Value> = tool_results
+        .iter()
+        .filter_map(|raw| serde_json::from_str(raw).ok())
+        .collect();
+
+    if let Some(windows_result) = parsed
+        .iter()
+        .rev()
+        .find(|result| result["windows"].is_array())
+    {
+        let recommendation = windows_result["windows"]
+            .as_array()?
+            .iter()
+            .find(|window| window["within_planning_horizon"] == true)
+            .and_then(|window| {
+                recommendation_from_window(
+                    window,
+                    windows_result["task"].as_str()?,
+                    windows_result["site"].as_str()?,
+                )
+            });
+        let body = match locale {
+            "de" => {
+                "Der Zeitraum ab 15:00 Uhr ist nicht freigegeben. Das geprüfte Alternativfenster steht oben."
+            }
+            "es" => {
+                "El periodo de las 15:00 no está autorizado. La alternativa verificada aparece arriba."
+            }
+            _ => "The 15:00 period is not cleared. The verified alternative is shown above.",
+        };
+        return Some(MockModelTurn::text(match recommendation {
+            Some(spec) => format!("{body}\nRECOMMEND: {spec}"),
+            None => match locale {
+                "de" => "Der Zeitraum ab 15:00 Uhr ist nicht freigegeben. Im geprüften Prognosezeitraum wurde kein verifiziertes Alternativfenster gefunden.".into(),
+                "es" => "El periodo de las 15:00 no está autorizado. No se encontró una alternativa verificada en el pronóstico consultado.".into(),
+                _ => "The 15:00 period is not cleared. No verified alternative was found in the checked forecast.".into(),
+            },
+        }));
+    }
+
+    let assessment = parsed
+        .iter()
+        .rev()
+        .find(|result| result.get("action").is_some())?;
+    let task = assessment["task"].as_str().unwrap_or(default_task);
+    let site = assessment["site"].as_str().unwrap_or(default_site);
+    let from_date = assessment["date"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| today.to_string());
+    Some(MockModelTurn::tool_call(
+        "find_windows",
+        json!({"task": task, "site": site, "from_date": from_date, "days": 2}),
+    ))
+}
+
+fn recommendation_from_window(window: &Value, task: &str, site: &str) -> Option<String> {
+    let date = window["date"].as_str()?;
+    let start = window["start"].as_str()?;
+    let end = window["end"].as_str()?;
+    let (start_date, start_time) = date_and_time(start)?;
+    let (end_date, end_time) = date_and_time(end)?;
+    if start_date != date {
+        return None;
+    }
+    let start_hour = NaiveTime::parse_from_str(&start_time, "%H:%M").ok()?.hour();
+    let end_hour = if end_date == date {
+        NaiveTime::parse_from_str(&end_time, "%H:%M").ok()?.hour()
+    } else if end_date
+        == (NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()? + ChronoDuration::days(1)).to_string()
+        && end_time == "00:00"
+    {
+        24
+    } else {
+        return None;
+    };
+    if start_hour >= end_hour {
+        return None;
+    }
+    Some(format!(
+        "{task}|{site}|{date}|{start_hour:02}-{end_hour:02}"
+    ))
+}
+
 fn extract_turn_context(request: &Value) -> (String, String, Vec<String>) {
     let mut system = String::new();
     let mut latest_user = String::new();
@@ -763,6 +885,10 @@ fn detect_locale(system: &str, question: &str) -> &'static str {
             "dienstag",
             "mittwoch",
             "donnerstag",
+            "kann ich",
+            "beginnen",
+            "reparatur",
+            "blatt",
             "welcher",
             "bedeutet",
             "woche",
